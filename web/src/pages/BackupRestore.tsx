@@ -27,6 +27,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import {getAuthConfig} from '@/api/auth';
+import {BackupCloudSection} from '@/components/BackupCloudSection';
 import {
     downloadBackup,
     downloadHistoryBackup,
@@ -437,6 +438,8 @@ export default function BackupRestore() {
                     </CardContent>
                 </Card>
             </div>
+
+            <BackupCloudSection passwordEnabled={passwordEnabled}/>
 
             <Card>
                 <CardHeader>

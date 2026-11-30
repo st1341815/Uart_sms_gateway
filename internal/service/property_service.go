@@ -141,6 +141,22 @@ var defaultPropertyConfigs = []defaultPropertyConfig{
 		Name:  "SIM 上下线通知",
 		Value: models.SimStatusNotifyConfig{Enabled: true},
 	},
+	{
+		ID:   PropertyIDBackupSchedule,
+		Name: "定时备份配置",
+		Value: BackupScheduleConfig{
+			Enabled:       false,
+			Cron:          "0 3 * * *",
+			IncludeConfig: true,
+			Keep:          defaultBackupKeep,
+			Targets:       []BackupTarget{},
+		},
+	},
+	{
+		ID:    PropertyIDBackupRuns,
+		Name:  "定时备份执行历史",
+		Value: []BackupRunRecord{},
+	},
 }
 
 // InvalidateCache 清空内存缓存中的全部配置项。

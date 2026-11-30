@@ -162,3 +162,131 @@ export async function downloadHistoryBackup(name: string): Promise<void> {
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
 }
+
+// ==================== 定时备份 + 远端存储 ====================
+
+export type RemoteType = 's3' | 'webdav';
+
+export interface BackupTarget {
+    id: string;
+    name: string;
+    type: RemoteType;
+    enabled: boolean;
+    // S3
+    endpoint?: string;
+    region?: string;
+    bucket?: string;
+    prefix?: string;
+    accessKey?: string;
+    // 只在保存时填写；留空表示不修改已保存的密钥
+    secretKey?: string;
+    useSsl?: boolean;
+    pathStyle?: boolean;
+    // WebDAV
+    url?: string;
+    username?: string;
+    password?: string;
+    // 后端告知「库里已存过密钥」
+    hasSecret?: boolean;
+}
+
+export interface BackupScheduleConfig {
+    enabled: boolean;
+    cron: string;
+    includeConfig: boolean;
+    keep: number;
+    targets: BackupTarget[];
+}
+
+export interface BackupRunTargetResult {
+    targetId: string;
+    targetName: string;
+    success: boolean;
+    error?: string;
+    objectName?: string;
+}
+
+export interface BackupRunRecord {
+    id: string;
+    at: number;
+    trigger: 'schedule' | 'manual' | string;
+    success: boolean;
+    fileName: string;
+    size: number;
+    tables?: Record<string, number>;
+    targets: BackupRunTargetResult[];
+    error?: string;
+}
+
+export interface RemoteObject {
+    name: string;
+    size: number;
+    lastModified: number;
+}
+
+export function getBackupSchedule(): Promise<BackupScheduleConfig> {
+    return requestJson<BackupScheduleConfig>('/backup/schedule');
+}
+
+export function saveBackupSchedule(config: BackupScheduleConfig): Promise<{ message: string; config?: BackupScheduleConfig }> {
+    return requestJson('/backup/schedule', {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(config),
+    });
+}
+
+export function runBackupNow(): Promise<BackupRunRecord> {
+    return requestJson<BackupRunRecord>('/backup/schedule/run', {method: 'POST'});
+}
+
+export function testBackupTarget(target: Partial<BackupTarget>): Promise<{ message: string }> {
+    return requestJson('/backup/target/test', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(target),
+    });
+}
+
+export function getBackupRuns(): Promise<{ items: BackupRunRecord[] }> {
+    return requestJson('/backup/runs');
+}
+
+export function listRemoteBackups(targetId: string): Promise<{ items: RemoteObject[] }> {
+    return requestJson(`/backup/remote?targetId=${encodeURIComponent(targetId)}`);
+}
+
+export async function downloadRemoteBackup(targetId: string, name: string): Promise<void> {
+    const {blob} = await requestBlob(
+        `/backup/remote/download?targetId=${encodeURIComponent(targetId)}&name=${encodeURIComponent(name)}`,
+    );
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+}
+
+export function deleteRemoteBackup(targetId: string, name: string): Promise<{ message: string }> {
+    return requestJson(
+        `/backup/remote?targetId=${encodeURIComponent(targetId)}&name=${encodeURIComponent(name)}`,
+        {method: 'DELETE'},
+    );
+}
+
+export function restoreRemoteBackup(payload: {
+    targetId: string;
+    name: string;
+    password: string;
+    restoreDatabase: boolean;
+    restoreConfig: boolean;
+}): Promise<RestoreResult> {
+    return requestJson<RestoreResult>('/backup/remote/restore', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload),
+    });
+}

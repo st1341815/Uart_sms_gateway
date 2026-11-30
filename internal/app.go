@@ -24,17 +24,18 @@ import (
 
 // Handlers 所有Handler的集合
 type Handlers struct {
-	Auth          *handler.AuthHandler
-	Credential    *handler.CredentialHandler
-	OpenAPI       *handler.OpenAPIHandler
-	OpenAPIAdmin  *handler.OpenAPIAdminHandler
-	Property      *handler.PropertyHandler
-	TextMessage   *handler.TextMessageHandler
-	Serial        *handler.SerialHandler
-	ScheduledTask *handler.ScheduledTaskHandler
-	SelfCheck     *handler.SelfCheckHandler
-	Probe         *handler.ProbeHandler
-	Backup        *handler.BackupHandler
+	Auth           *handler.AuthHandler
+	Credential     *handler.CredentialHandler
+	OpenAPI        *handler.OpenAPIHandler
+	OpenAPIAdmin   *handler.OpenAPIAdminHandler
+	Property       *handler.PropertyHandler
+	TextMessage    *handler.TextMessageHandler
+	Serial         *handler.SerialHandler
+	ScheduledTask  *handler.ScheduledTaskHandler
+	SelfCheck      *handler.SelfCheckHandler
+	Probe          *handler.ProbeHandler
+	Backup         *handler.BackupHandler
+	BackupSchedule *handler.BackupScheduleHandler
 }
 
 func Run(configPath string) {
@@ -165,18 +166,30 @@ func setup(app *orz.App, configPath string) error {
 	backupService := service.NewBackupService(logger, db, configPath)
 	backupHandler := handler.NewBackupHandler(logger, backupService, accountService, propertyService)
 
+	// 定时备份 + 远端存储（S3 / WebDAV）。
+	// 凭据用 JWT Secret 派生的 AES 密钥加密后存 properties 表——
+	// 那张表会进备份包，明文等于把对象存储钥匙一起备份出去。
+	secretBox, err := service.NewSecretBox(appConfig.JWT.Secret)
+	if err != nil {
+		logger.Error("初始化备份凭据加密器失败", zap.Error(err))
+		return err
+	}
+	backupScheduleService := service.NewBackupScheduleService(logger, backupService, propertyService, secretBox)
+	backupScheduleHandler := handler.NewBackupScheduleHandler(logger, backupScheduleService, accountService)
+
 	handlers := &Handlers{
-		Auth:          authHandler,
-		Credential:    credentialHandler,
-		OpenAPI:       openAPIHandler,
-		OpenAPIAdmin:  openAPIAdminHandler,
-		Property:      propertyHandler,
-		TextMessage:   textMessageHandler,
-		Serial:        serialHandler,
-		ScheduledTask: scheduledTaskHandler,
-		SelfCheck:     selfCheckHandler,
-		Probe:         probeHandler,
-		Backup:        backupHandler,
+		Auth:           authHandler,
+		Credential:     credentialHandler,
+		OpenAPI:        openAPIHandler,
+		OpenAPIAdmin:   openAPIAdminHandler,
+		Property:       propertyHandler,
+		TextMessage:    textMessageHandler,
+		Serial:         serialHandler,
+		ScheduledTask:  scheduledTaskHandler,
+		SelfCheck:      selfCheckHandler,
+		Probe:          probeHandler,
+		Backup:         backupHandler,
+		BackupSchedule: backupScheduleHandler,
 	}
 
 	// 10. 设置 API 路由
@@ -214,9 +227,12 @@ func setup(app *orz.App, configPath string) error {
 		logger.Info("定时任务服务启动成功")
 	}
 
+	// 启动定时备份调度器（配置里 enabled=false 时只挂空计划）
+	backupScheduleService.Start(background)
+
 	// 记录启动信息
 	deviceIDs := deviceManager.GetAllDeviceIDs()
-	logger.Info("应用启动完成", 
+	logger.Info("应用启动完成",
 		zap.Strings("devices", deviceIDs),
 		zap.Int("device_count", len(deviceIDs)))
 
@@ -388,6 +404,17 @@ func setupApi(app *orz.App, handlers *Handlers, appConfig *config.AppConfig, log
 	api.POST("/backup/restore", handlers.Backup.Restore)
 	api.GET("/backup/history", handlers.Backup.History)
 	api.GET("/backup/history/:name", handlers.Backup.DownloadHistory)
+
+	// Backup 定时备份 + 远端存储（S3 / WebDAV）
+	api.GET("/backup/schedule", handlers.BackupSchedule.GetSchedule)
+	api.PUT("/backup/schedule", handlers.BackupSchedule.SaveSchedule)
+	api.POST("/backup/schedule/run", handlers.BackupSchedule.RunNow)
+	api.POST("/backup/target/test", handlers.BackupSchedule.TestTarget)
+	api.GET("/backup/runs", handlers.BackupSchedule.ListRuns)
+	api.GET("/backup/remote", handlers.BackupSchedule.ListRemote)
+	api.GET("/backup/remote/download", handlers.BackupSchedule.DownloadRemote)
+	api.DELETE("/backup/remote", handlers.BackupSchedule.DeleteRemote)
+	api.POST("/backup/remote/restore", handlers.BackupSchedule.RestoreRemote)
 
 	// 健康检查接口（无需认证）
 	e.GET("/health", func(c echo.Context) error {
