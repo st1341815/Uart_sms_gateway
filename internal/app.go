@@ -34,16 +34,21 @@ type Handlers struct {
 	ScheduledTask *handler.ScheduledTaskHandler
 	SelfCheck     *handler.SelfCheckHandler
 	Probe         *handler.ProbeHandler
+	Backup        *handler.BackupHandler
 }
 
 func Run(configPath string) {
-	err := orz.Quick(configPath, setup)
+	// configPath 要传给 setup：备份/恢复需要「备份配置」和「把配置写回去」，
+	// 而 orz.App 不暴露自己加载的配置文件路径。
+	err := orz.Quick(configPath, func(app *orz.App) error {
+		return setup(app, configPath)
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
 }
 
-func setup(app *orz.App) error {
+func setup(app *orz.App, configPath string) error {
 	logger := app.Logger()
 	db := app.GetDatabase()
 
@@ -155,6 +160,11 @@ func setup(app *orz.App) error {
 	probeService := service.NewProbeService(logger, selfCheckService, deviceManager)
 	probeHandler := handler.NewProbeHandler(logger, probeService)
 
+	// 备份与恢复：整库（7 张表）+ config.yaml 的 App 段导出/导入。
+	// 用 sqlite 的 VACUUM INTO 做一致性快照，恢复走 ATTACH + 单事务，失败自动回滚。
+	backupService := service.NewBackupService(logger, db, configPath)
+	backupHandler := handler.NewBackupHandler(logger, backupService, accountService, propertyService)
+
 	handlers := &Handlers{
 		Auth:          authHandler,
 		Credential:    credentialHandler,
@@ -166,6 +176,7 @@ func setup(app *orz.App) error {
 		ScheduledTask: scheduledTaskHandler,
 		SelfCheck:     selfCheckHandler,
 		Probe:         probeHandler,
+		Backup:        backupHandler,
 	}
 
 	// 10. 设置 API 路由
@@ -243,7 +254,15 @@ func setupApi(app *orz.App, handlers *Handlers, appConfig *config.AppConfig, log
 
 	// 请求体上限：本项目所有接口都是小 JSON（发信/模板/配置），
 	// 64 KB 足够；不设限时大 body 会直接吃内存。
-	e.Use(echomiddleware.BodyLimit("64K"))
+	//
+	// ⚠️ 必须跳过 /api/backup/：备份包上传上限 512MB，被 64K 拦住会变成
+	// 一个毫无线索的 413（甚至前端读不到 body 直接报网络错误）。
+	e.Use(echomiddleware.BodyLimitWithConfig(echomiddleware.BodyLimitConfig{
+		Skipper: func(c echo.Context) bool {
+			return strings.HasPrefix(c.Request().RequestURI, "/api/backup/")
+		},
+		Limit: "64K",
+	}))
 
 	// 慢连接防护：只设读头部超时，避免影响正常的响应写出。
 	if e.Server != nil {
@@ -361,6 +380,14 @@ func setupApi(app *orz.App, handlers *Handlers, appConfig *config.AppConfig, log
 	api.PUT("/scheduled-tasks/:id", handlers.ScheduledTask.Update)
 	api.DELETE("/scheduled-tasks/:id", handlers.ScheduledTask.Delete)
 	api.POST("/scheduled-tasks/:id/trigger", handlers.ScheduledTask.Trigger)
+
+	// Backup API（备份与恢复）
+	// 恢复是破坏性操作：后端要求二次输入当前账号密码（见 BackupHandler.Restore）
+	api.GET("/backup/export", handlers.Backup.Export)
+	api.POST("/backup/inspect", handlers.Backup.Inspect)
+	api.POST("/backup/restore", handlers.Backup.Restore)
+	api.GET("/backup/history", handlers.Backup.History)
+	api.GET("/backup/history/:name", handlers.Backup.DownloadHistory)
 
 	// 健康检查接口（无需认证）
 	e.GET("/health", func(c echo.Context) error {

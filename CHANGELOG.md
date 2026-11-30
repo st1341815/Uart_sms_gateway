@@ -21,6 +21,28 @@
 
 ---
 
+## [1.6.3] — 2026-11-30
+
+**整机备份与恢复**。之前换卡、换机器、误删数据只能人肉 `cp app.db`；现在「备份恢复」页一键导出/导入——
+一个 zip 里装 `meta.json` + `database/app.db` + 可选的 `config.yaml`。
+
+- **导出**：用 SQLite 的 `VACUUM INTO` 生成一致性快照（不能直接拷 .db，运行中拷会拿到写了一半的页），
+  连同 7 张表（properties / text_messages / scheduled_tasks / user_credentials / api_keys /
+  sms_templates / api_send_logs）的行数写进 `meta.json`。
+- **预检**：上传后先只看不动——解析元信息、比对表清单、列出可恢复表与警告（版本不一致、含敏感配置等）。
+- **恢复**：`ATTACH` 备份库 + 单事务 `DELETE`/`INSERT`，失败整体回滚；恢复前自动落一份
+  `pre-restore-*.zip`（保留最近 10 份）当后悔药。要求二次输入当前账号密码。
+- **配置恢复**：只替换 `config.yaml` 的 `App:` 段（用户、JWT、串口设备、OIDC），
+  `database` / `log` / `server` 段与注释原样保留——恢复配置不该顺手把部署参数一起改掉。
+- 恢复数据库后主动清空 `PropertyService` 内存缓存，否则界面仍显示恢复前的通知渠道配置。
+
+**两个必须记住的坑**：全局 `BodyLimit("64K")` 会把 512MB 的备份上传拦成一个没有线索的 413，
+备份路由要 `Skipper` 掉；导入按「当前表 ∩ 备份表」的列交集拼 INSERT，
+否则旧版本备份（少列）用 `SELECT *` 会列数不匹配直接失败。
+
+**与单设备版（forwarder）互通**：备份包标识同为 `uart_sms_forwarder`、格式版本 1，恢复时按表取交集；
+gateway 的备份恢复到 forwarder 会丢那 4 张多设备专有表，属预期。
+
 ## [1.6.2] — 2026-11-10
 
 **浅色主题下有字落在自己底色的反面**：消息页头像、自己发的气泡、登录页侧栏，

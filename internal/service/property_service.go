@@ -125,24 +125,39 @@ type defaultPropertyConfig struct {
 	Value interface{}
 }
 
+// defaultPropertyConfigs 所有需要初始化的默认配置。
+//
+// 提为包级变量的原因：InvalidateCache 需要知道「缓存里可能有哪几个 key」——
+// go-orz/cache 没有暴露 Clear/keys，只能按 ID 逐个删。放在这里新增配置项时
+// 缓存失效逻辑自动覆盖，不会漏。
+var defaultPropertyConfigs = []defaultPropertyConfig{
+	{
+		ID:    PropertyIDNotificationChannels,
+		Name:  "通知渠道配置",
+		Value: []models.NotificationChannelConfig{},
+	},
+	{
+		ID:    PropertyIDSimStatusNotify,
+		Name:  "SIM 上下线通知",
+		Value: models.SimStatusNotifyConfig{Enabled: true},
+	},
+}
+
+// InvalidateCache 清空内存缓存中的全部配置项。
+//
+// 使用场景：从备份恢复数据库后，进程内的缓存仍是恢复前的旧值，
+// 必须清掉，否则「恢复成功但界面还显示旧配置」，会让人以为恢复没生效。
+func (s *PropertyService) InvalidateCache() {
+	for _, config := range defaultPropertyConfigs {
+		s.cache.Delete(config.ID)
+	}
+	s.logger.Info("配置缓存已清空", zap.Int("count", len(defaultPropertyConfigs)))
+}
+
 // InitializeDefaultConfigs 初始化默认配置（如果数据库中不存在）
 func (s *PropertyService) InitializeDefaultConfigs(ctx context.Context) error {
-	// 定义所有需要初始化的默认配置
-	defaultConfigs := []defaultPropertyConfig{
-		{
-			ID:    PropertyIDNotificationChannels,
-			Name:  "通知渠道配置",
-			Value: []models.NotificationChannelConfig{},
-		},
-		{
-			ID:    PropertyIDSimStatusNotify,
-			Name:  "SIM 上下线通知",
-			Value: models.SimStatusNotifyConfig{Enabled: true},
-		},
-	}
-
 	// 遍历并初始化每个配置
-	for _, config := range defaultConfigs {
+	for _, config := range defaultPropertyConfigs {
 		if err := s.initializeProperty(ctx, config); err != nil {
 			return fmt.Errorf("初始化 %s 失败: %w", config.Name, err)
 		}

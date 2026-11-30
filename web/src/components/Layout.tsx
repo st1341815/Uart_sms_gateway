@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
+    ArchiveRestore,
     Clock3,
     LayoutDashboard,
     LogOut,
@@ -42,6 +43,7 @@ const mainNav = [
     { name: '通知渠道', href: '/notifications', icon: Bell },
     { name: '计划任务', href: '/scheduled-tasks', icon: Clock3 },
     { name: '开放接口', href: '/openapi', icon: Webhook },
+    { name: '备份恢复', href: '/backup', icon: ArchiveRestore },
 ] as const;
 
 const accountNav = { name: '账号安全', href: '/account', icon: Settings } as const;
