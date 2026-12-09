@@ -32,7 +32,9 @@ func newOneDeviceDM(t *testing.T, db *gorm.DB, id string) *DeviceManager {
 func newClientMsgSvc(t *testing.T, dm *DeviceManager) *ClientMessageService {
 	t.Helper()
 	db := newAPIDB(t)
-	return NewClientMessageService(zap.NewNop(), db, dm, NewTemplateService(zap.NewNop(), db))
+	return NewClientMessageService(zap.NewNop(), db, dm,
+		NewTemplateService(zap.NewNop(), db),
+		NewTextMessageService(zap.NewNop(), repo.NewTextMessageRepo(db)))
 }
 
 // newClientMsgStack 单卡 + 可发短信的完整栈（含 text_messages 表）。
@@ -43,7 +45,9 @@ func newClientMsgStack(t *testing.T) (*ClientMessageService, *DeviceManager, *go
 		t.Fatalf("迁移 text_messages 失败: %v", err)
 	}
 	dm := newOneDeviceDM(t, db, "sms1")
-	svc := NewClientMessageService(zap.NewNop(), db, dm, NewTemplateService(zap.NewNop(), db))
+	svc := NewClientMessageService(zap.NewNop(), db, dm,
+		NewTemplateService(zap.NewNop(), db),
+		NewTextMessageService(zap.NewNop(), repo.NewTextMessageRepo(db)))
 	return svc, dm, db
 }
 

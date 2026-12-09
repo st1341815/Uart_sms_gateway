@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,14 @@ import (
 // 这一层防的是另一件事：一台手机把整张卡的话费刷光。
 const ClientSendRateLimitPerMinute = 20
 
+// 客户端读会话时的分页边界。
+// 上限 200 是为了阻止「limit=100000 把整库消息一次拉走」——
+// 手机上渲染不了那么多，只会把内存打满。
+const (
+	DefaultClientMessagePageSize = 50
+	MaxClientMessagePageSize     = 200
+)
+
 // ClientMessageService 安卓客户端的发短信能力。
 //
 // 与 OpenAPIService 是「同一条发送链路、不同的入口」：
@@ -30,6 +39,7 @@ type ClientMessageService struct {
 	db            *gorm.DB
 	deviceManager *DeviceManager
 	templates     *TemplateService
+	textMessages  *TextMessageService
 
 	// 按客户端设备的每分钟计数（内存滑动窗口，重启即重置；日维度由数据库兜底）
 	mu            sync.Mutex
@@ -41,12 +51,14 @@ func NewClientMessageService(
 	db *gorm.DB,
 	dm *DeviceManager,
 	tpl *TemplateService,
+	tms *TextMessageService,
 ) *ClientMessageService {
 	return &ClientMessageService{
 		logger:        logger,
 		db:            db,
 		deviceManager: dm,
 		templates:     tpl,
+		textMessages:  tms,
 		deviceWindows: make(map[string][]time.Time),
 	}
 }
@@ -95,7 +107,78 @@ func (s *ClientMessageService) ListSendDevices() []SendDeviceOption {
 	return out
 }
 
-// Send 执行发送：手机号校验 → 内容准备 → 选卡 → 双维度限流 → 提交串口 → 落库。
+// ---- 只读：会话与消息 ----
+//
+// ⚠️ 当前的可见性假设是「单用户」：任何已注册客户端都能看到服务端所有短信卡的
+// 全部会话。这个项目是自托管的个人系统，一台手机就是一个使用者，所以没有
+// owner 维度。将来若要支持多人，必须在 text_messages 上引入归属字段
+// 并在这一层做过滤——只靠 client_devices.username 过滤是不够的，
+// 因为 username 现在只是标签，不是权限边界。
+
+// ListConversations 客户端会话列表。
+//
+// deviceID 非空时只返回该卡的会话：同一号码可能同时与两张卡有往来
+// （国内卡 + 境外卡），混在一起会把两条独立的通信线搅成一条。
+func (s *ClientMessageService) ListConversations(ctx context.Context, deviceID string) ([]*Conversation, error) {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID != "" {
+		if _, ok := s.deviceManager.GetDevice(deviceID); !ok {
+			return nil, NewAPIError(http.StatusNotFound, "DEVICE_NOT_FOUND",
+				"短信卡不存在: "+deviceID)
+		}
+	}
+
+	all, err := s.textMessages.GetConversations(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if deviceID == "" {
+		return all, nil
+	}
+	out := make([]*Conversation, 0, len(all))
+	for _, conv := range all {
+		if conv.DeviceID == deviceID {
+			out = append(out, conv)
+		}
+	}
+	return out, nil
+}
+
+// ListMessages 客户端某个会话的消息。
+//
+// limit 取「最近 N 条」而不是「最早 N 条」：手机端打开会话要的是最新几条，
+// 往上翻再要更多。返回顺序仍是时间正序（旧→新），前端可直接渲染。
+func (s *ClientMessageService) ListMessages(
+	ctx context.Context, peer, deviceID string, limit int,
+) ([]models.TextMessage, error) {
+	peer = strings.TrimSpace(peer)
+	if peer == "" {
+		return nil, NewAPIError(http.StatusBadRequest, "MISSING_PEER", "必须指定对方号码")
+	}
+	if deviceID = strings.TrimSpace(deviceID); deviceID != "" {
+		if _, ok := s.deviceManager.GetDevice(deviceID); !ok {
+			return nil, NewAPIError(http.StatusNotFound, "DEVICE_NOT_FOUND",
+				"短信卡不存在: "+deviceID)
+		}
+	}
+
+	if limit <= 0 {
+		limit = DefaultClientMessagePageSize
+	}
+	if limit > MaxClientMessagePageSize {
+		limit = MaxClientMessagePageSize
+	}
+
+	all, err := s.textMessages.GetConversationMessages(ctx, peer, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if len(all) > limit {
+		// 截尾而不是截头：要最新的 N 条
+		all = all[len(all)-limit:]
+	}
+	return all, nil
+}
 func (s *ClientMessageService) Send(
 	ctx context.Context,
 	dev *models.ClientDevice,

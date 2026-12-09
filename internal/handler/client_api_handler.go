@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/dushixiang/uart_sms_forwarder/internal/middleware"
@@ -132,7 +133,6 @@ func (h *ClientAPIHandler) ListSendDevices(c echo.Context) error {
 }
 
 // ListTemplates GET /client/v1/templates
-//
 // 只返回启用中的模板，且不带内部 ID——模板是服务端配置，客户端只需要能选。
 func (h *ClientAPIHandler) ListTemplates(c echo.Context) error {
 	list, err := h.templates.List(c.Request().Context())
@@ -155,5 +155,43 @@ func (h *ClientAPIHandler) ListTemplates(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, apiResponse{
 		Success: true, Code: "OK", Message: "ok", Data: out,
+	})
+}
+
+// ListConversations GET /client/v1/conversations
+//
+// 会话按「短信卡 + 对方号码」分组。deviceId 可省略（= 看全部卡），
+// 手机上通常只看当前选中的那张。
+func (h *ClientAPIHandler) ListConversations(c echo.Context) error {
+	list, err := h.messages.ListConversations(c.Request().Context(), c.QueryParam("deviceId"))
+	if err != nil {
+		e := service.AsAPIError(err)
+		return c.JSON(e.HTTPStatus, apiResponse{Success: false, Code: e.Code, Message: e.Message})
+	}
+	return c.JSON(http.StatusOK, apiResponse{
+		Success: true, Code: "OK", Message: "ok",
+		Data: map[string]any{"conversations": list, "total": len(list)},
+	})
+}
+
+// ListConversationMessages GET /client/v1/conversations/:peer/messages
+//
+// limit 默认 50、上限 200，取的是**最近** N 条（不是最早 N 条）。
+func (h *ClientAPIHandler) ListConversationMessages(c echo.Context) error {
+	limit := service.DefaultClientMessagePageSize
+	if v := c.QueryParam("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	msgs, err := h.messages.ListMessages(
+		c.Request().Context(), c.Param("peer"), c.QueryParam("deviceId"), limit)
+	if err != nil {
+		e := service.AsAPIError(err)
+		return c.JSON(e.HTTPStatus, apiResponse{Success: false, Code: e.Code, Message: e.Message})
+	}
+	return c.JSON(http.StatusOK, apiResponse{
+		Success: true, Code: "OK", Message: "ok",
+		Data: map[string]any{"messages": msgs, "total": len(msgs)},
 	})
 }
