@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dushixiang/uart_sms_forwarder/internal/middleware"
@@ -22,6 +23,7 @@ type ClientAPIHandler struct {
 	messages  *service.ClientMessageService
 	cursors   *service.ConversationCursorService
 	templates *service.TemplateService
+	events    *service.EventHub
 }
 
 func NewClientAPIHandler(
@@ -29,6 +31,7 @@ func NewClientAPIHandler(
 	devices *service.ClientDeviceService,
 	messages *service.ClientMessageService,
 	cursors *service.ConversationCursorService,
+	events *service.EventHub,
 	templates *service.TemplateService,
 ) *ClientAPIHandler {
 	return &ClientAPIHandler{
@@ -36,6 +39,7 @@ func NewClientAPIHandler(
 		devices:   devices,
 		messages:  messages,
 		cursors:   cursors,
+		events:    events,
 		templates: templates,
 	}
 }
@@ -274,4 +278,119 @@ func (h *ClientAPIHandler) MarkAllConversationsRead(c echo.Context) error {
 		Success: true, Code: "OK", Message: "ok",
 		Data: map[string]any{"updated": n},
 	})
+}
+
+// SSE 连接参数。
+const (
+	// sseHeartbeatInterval 心跳间隔。
+	//
+	// 反代（nginx / Lucky / Caddy）默认 60 秒无数据就断连接，25 秒留出余量。
+	// 心跳用注释帧（以 ':' 开头），SSE 规范规定客户端必须忽略它——
+	// 发一个空事件或 ping 事件会让老客户端把它当成未知类型去处理。
+	sseHeartbeatInterval = 25 * time.Second
+	// sseWriteTimeout 单帧写超时：对端半开（拔网线、进程被杀但 TCP 未 RST）时，
+	// Write 会永久阻塞。没有超时的话，那个 goroutine 连同它的订阅会一直挂着。
+	sseWriteTimeout = 15 * time.Second
+)
+
+// Events GET /client/v1/events
+//
+// 客户端实时通道。**只做下行**，所以用 SSE 而不是 WebSocket：
+// 我们没有服务端需要客户端回答的场景，WS 的握手升级、掩码分帧、心跳清理
+// 全要自己写，而 SSE 的断线续传（Last-Event-ID）是协议白送的。
+//
+// 能力边界（必须在文档里说死，否则半年后会被当成 bug）：
+// **SSE 解决不了 Android 后台通知。** Doze 和厂商后台清理会掐掉息屏后的
+// 长连接，服务端无法阻止。这里的定位是「App 在前台时实时」；
+// 后台靠回到前台先拉一次 /conversations（未读数已在 SQL 里算好）。
+// 真要做后台通知必须接 FCM / 厂商推送通道，那是 App 侧的事。
+func (h *ClientAPIHandler) Events(c echo.Context) error {
+	w := c.Response()
+
+	hdr := w.Header()
+	hdr.Set("Content-Type", "text/event-stream; charset=utf-8")
+	hdr.Set("Cache-Control", "no-cache, no-transform")
+	hdr.Set("Connection", "keep-alive")
+	// nginx 系（含飞牛上的 Lucky）会缓冲整个响应，表现为「推送要等一分钟才到」。
+	// 这个头它们认得；同时文档里要求反代配 proxy_buffering off。
+	hdr.Set("X-Accel-Buffering", "no")
+
+	w.WriteHeader(http.StatusOK)
+	w.Flush()
+
+	reqCtx := c.Request().Context()
+	writeFrame := func(b []byte) error {
+		// Echo 的 Response 不直接暴露 SetWriteDeadline；ResponseController 会
+		// 顺着 Unwrap 链找底层 writer，找不到就返回 ErrNotSupported —— 此时
+		// 退化成「没有写超时」，仍比不设强（至少 flush 生效）。
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+		if _, err := w.Write(b); err != nil {
+			return err
+		}
+		w.Flush() // Echo 的 Flush 不返回错误，写失败会在下一次 Write 暴露
+		return nil
+	}
+	writeEvent := func(ev service.ClientEvent) error {
+		b, err := ev.SSEMessage()
+		if err != nil {
+			return err
+		}
+		return writeFrame(b)
+	}
+
+	sub, unsubscribe := h.events.Subscribe()
+	defer unsubscribe()
+
+	// 1) 断线补齐：客户端带着 Last-Event-ID 重连时，把它错过的事件补上。
+	//    补不上（断点消息被删、或落后太多）就发 reset 让客户端全量同步——
+	//    宁可多拉一次，也不能让客户端以为自己是最新的。
+	if lastID := strings.TrimSpace(c.Request().Header.Get("Last-Event-ID")); lastID != "" {
+		msgs, truncated, err := h.messages.MessagesSince(reqCtx, lastID, service.MaxReplayEvents)
+		if err != nil || truncated {
+			if err != nil {
+				h.logger.Info("SSE 断点不可用，要求客户端全量同步",
+					zap.String("last_event_id", lastID), zap.Error(err))
+			}
+			if writeEvent(service.ClientEvent{Type: service.EventTypeReset}) != nil {
+				return nil
+			}
+		} else {
+			for i := range msgs {
+				if writeEvent(service.NewMessageEvent(msgs[i])) != nil {
+					return nil
+				}
+			}
+		}
+	}
+
+	// 2) 实时推送
+	ticker := time.NewTicker(sseHeartbeatInterval)
+	defer ticker.Stop()
+
+	h.logger.Debug("客户端 SSE 已连接", zap.Int("subscribers", h.events.SubscriberCount()))
+
+	for {
+		select {
+		case <-reqCtx.Done():
+			return nil
+		case <-sub.Closed():
+			return nil
+		case ev := <-sub.Events():
+			if writeEvent(ev) != nil {
+				return nil
+			}
+		case <-ticker.C:
+			// 心跳：注释帧，客户端按规范忽略
+			if writeFrame([]byte(": keep-alive\n\n")) != nil {
+				return nil
+			}
+			// 丢过事件就在这里补一次 reset。
+			// 丢弃而不告诉客户端是最坏的情况：它会静默缺一条短信，界面看不出来。
+			if sub.TakeDropped() {
+				if writeEvent(service.ClientEvent{Type: service.EventTypeReset}) != nil {
+					return nil
+				}
+			}
+		}
+	}
 }

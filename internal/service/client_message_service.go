@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -371,4 +372,49 @@ func (s *ClientMessageService) reject(
 		zap.String("ip", ip),
 		zap.Error(err))
 	return err
+}
+
+// MaxReplayEvents 断线重连时最多补发的事件条数。
+//
+// 超过这个数量就不再补：手机断网一整天可能有上千条短信，逐条补发既慢又占内存，
+// 不如直接告诉客户端「你落后太多，走 REST 全量同步」。
+const MaxReplayEvents = 200
+
+// MessagesSince 取「比指定消息更晚」的消息，用于 SSE 断线补齐。
+//
+// 判定用 (created_at, id) 复合比较：event id 是 message id，不是时间戳，
+// 而同一毫秒可能落多条——只比时间会把同毫秒的兄弟消息全部重发或全部漏发。
+// 返回 truncated 表示「还有更多」，此时调用方应放弃逐条补发、直接要求全量同步。
+func (s *ClientMessageService) MessagesSince(
+	ctx context.Context, lastEventID string, limit int,
+) (msgs []models.TextMessage, truncated bool, err error) {
+	if limit <= 0 || limit > MaxReplayEvents {
+		limit = MaxReplayEvents
+	}
+
+	var anchor models.TextMessage
+	if err := s.db.WithContext(ctx).Where("id = ?", lastEventID).Take(&anchor).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// 消息已被删除（管理端可以删会话）：无法定位断点，让客户端重拉。
+			return nil, false, NewAPIError(http.StatusNotFound, "LAST_EVENT_UNKNOWN",
+				"断点消息不存在（可能已被删除），请全量同步")
+		}
+		return nil, false, fmt.Errorf("查询断点消息失败: %w", err)
+	}
+
+	// 多取一条用于判断是否还有更多
+	var rows []models.TextMessage
+	err = s.db.WithContext(ctx).
+		Where("created_at > ? OR (created_at = ? AND id > ?)",
+			anchor.CreatedAt, anchor.CreatedAt, anchor.ID).
+		Order("created_at ASC, id ASC").
+		Limit(limit + 1).
+		Find(&rows).Error
+	if err != nil {
+		return nil, false, fmt.Errorf("查询断点后消息失败: %w", err)
+	}
+	if len(rows) > limit {
+		return rows[:limit], true, nil
+	}
+	return rows, false, nil
 }

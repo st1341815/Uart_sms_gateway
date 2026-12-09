@@ -63,6 +63,21 @@
   - `COALESCE(device_id,'')`：`DeviceID` 列允许 NULL（字段引入前的历史数据），
     SQLite 里 `NULL <> ''` 为 NULL（假），不 COALESCE 会让这些老会话整条消失
   - 最后一条消息不能用 `MAX(created_at)` 回表 JOIN —— 同毫秒多条会等值命中多行，把会话数翻倍
+- 实时通道：`GET /client/v1/events`（SSE），短信落库即推，支持 `Last-Event-ID` 断线补齐
+  - 选 SSE 不选 WebSocket：只有单向下行（发短信是独立 POST），WS 的握手升级、掩码分帧、
+    心跳清理全要自己写，而断线续传是 SSE 协议白送的
+  - 推送挂在 `TextMessageService.Save` 的输出侧：一个 hook 点覆盖收信、发信、补发三条路径，
+    且**先落库再推送**——反过来的话客户端收到通知去查库会查不到
+  - 慢客户端**直接丢弃**并在下一帧补发 `reset`：发布发生在短信入库主路径上，
+    绝不能让一条卡住的手机把入库堵住。宁可让它全量重拉，也不能阻塞
+  - 断线补齐按 `(created_at, id)` 复合定位（event id 就是 message id），
+    超过 200 条或断点消息被删 → 只发 `reset`，不发半截
+  - 心跳用注释帧（`: keep-alive`）而非事件：发成事件会让不认识该类型的客户端去处理空载荷
+  - 单帧写超时 15s（`http.ResponseController`），清掉半开连接；响应自动带 `X-Accel-Buffering: no`
+  - **不做设备上下线事件**：现有代码没有设备状态变更的 hook 点，
+    要做得先在 DeviceManager 里补状态回调，留给需要的时候再说
+  - ⚠️ SSE 不解决 Android 后台通知：Doze 与厂商清理会掐掉息屏后的长连接，服务端无法阻止。
+    定位是「前台时实时」，后台靠回到前台重连补拉 + 系统通知需接 FCM/厂商推送
 - 签名协议文档：`docs/安卓客户端接入协议.md`
 
 ---

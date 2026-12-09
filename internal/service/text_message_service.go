@@ -13,10 +13,20 @@ import (
 	"gorm.io/gorm"
 )
 
+// TextMessagePublisher 短信落库后的推送目标（由 EventHub 实现）。
+//
+// 用接口而不是直接依赖 EventHub：TextMessageService 在几十个测试里被直接构造，
+// 硬依赖一个具体类型会把推送的复杂度传染给所有不关心推送的测试。
+type TextMessagePublisher interface {
+	PublishMessage(msg models.TextMessage)
+}
+
 // TextMessageService 短信服务
 type TextMessageService struct {
 	repo   *repo.TextMessageRepo
 	logger *zap.Logger
+
+	publisher TextMessagePublisher
 }
 
 // NewTextMessageService 创建短信服务实例
@@ -25,6 +35,11 @@ func NewTextMessageService(logger *zap.Logger, repo *repo.TextMessageRepo) *Text
 		repo:   repo,
 		logger: logger,
 	}
+}
+
+// SetPublisher 注入推送器。nil 表示不推送（测试与不关心实时性的场景）。
+func (s *TextMessageService) SetPublisher(p TextMessagePublisher) {
+	s.publisher = p
 }
 
 // Stats 统计信息
@@ -61,6 +76,10 @@ func (s *TextMessageService) Save(ctx context.Context, msg *models.TextMessage) 
 		s.logger.Error("保存短信记录失败", zap.Error(err), zap.String("id", msg.ID))
 		return fmt.Errorf("保存短信记录失败: %w", err)
 	}
+
+	// 落库之后才推送：客户端收到推送去查库必须能查到，否则会出现
+	// 「先收到通知、刷新却看不到这条」的竞态。
+	s.publish(*msg)
 	return nil
 }
 
@@ -149,6 +168,19 @@ func (s *TextMessageService) UpdateStatusIfSending(ctx context.Context, id strin
 		return 0, res.Error
 	}
 	return res.RowsAffected, nil
+}
+
+// publish 推送一条已落库的消息。
+func (s *TextMessageService) publish(msg models.TextMessage) {
+	if s.publisher == nil {
+		return
+	}
+	// gorm 的 autoCreateTime 在 Save 时回填，但走了自定义路径或显式赋值时
+	// 仍可能为 0；推送里带 0 会让客户端把它排到会话最前面。
+	if msg.CreatedAt == 0 {
+		msg.CreatedAt = time.Now().UnixMilli()
+	}
+	s.publisher.PublishMessage(msg)
 }
 
 // ExpireStaleSending 把「卡在 sending 超过 timeout」的记录置为 unknown。

@@ -205,9 +205,14 @@ func setup(app *orz.App, configPath string) error {
 	// 只是审计与每分钟限流的维度换成「哪台客户端」。
 	clientMessageService := service.NewClientMessageService(logger, db, deviceManager, templateService, textMessageService)
 	conversationCursorService := service.NewConversationCursorService(logger, db)
+
+	// 客户端实时通道（SSE）。挂在 TextMessageService 的输出侧：
+	// 所有短信写入都经过它，一个 hook 点覆盖收信、发信、补发三条路径。
+	eventHub := service.NewEventHub(logger)
+	textMessageService.SetPublisher(eventHub)
 	clientAdminHandler := handler.NewClientAdminHandler(logger, registerCodeService, clientDeviceService)
 	clientAPIHandler := handler.NewClientAPIHandler(logger, clientDeviceService, clientMessageService,
-		conversationCursorService, templateService)
+		conversationCursorService, eventHub, templateService)
 
 	handlers := &Handlers{
 		Auth:           authHandler,
@@ -323,6 +328,8 @@ func registerClientRoutes(g *echo.Group, handlers *Handlers) {
 	// 已读标记是 POST：它有副作用（写位点），不该被当成可缓存的读操作。
 	authed.POST("/conversations/:peer/read", handlers.ClientAPI.MarkConversationRead)
 	authed.POST("/conversations/read-all", handlers.ClientAPI.MarkAllConversationsRead)
+	// 实时通道：SSE 长连接，认证只在建连时做一次（重连需要重新签名 + 新 nonce）。
+	authed.GET("/events", handlers.ClientAPI.Events)
 }
 
 // setupApi 设置API路由
