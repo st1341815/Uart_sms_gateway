@@ -1,5 +1,29 @@
 package models
 
+import "strings"
+
+// APIKey 的能力范围取值。
+const (
+	// ScopeSend 允许调用服务端开放接口 /openapi/*
+	ScopeSend = "send"
+	// ScopeClient 允许安卓客户端走独立端口的 /api 接口
+	ScopeClient = "client"
+)
+
+// HasScope 判断凭证是否具备某个能力。
+// 空 Scopes 视为「旧凭证」——按 send 处理，保持升级兼容。
+func (k *APIKey) HasScope(scope string) bool {
+	if strings.TrimSpace(k.Scopes) == "" {
+		return scope == ScopeSend
+	}
+	for _, s := range strings.Split(k.Scopes, ",") {
+		if strings.EqualFold(strings.TrimSpace(s), scope) {
+			return true
+		}
+	}
+	return false
+}
+
 // APIKey 对外开放接口的调用凭证。
 //
 // 认证方式参考阿里云/腾讯云：AccessKey + SecretKey + HMAC 签名。
@@ -16,6 +40,12 @@ type APIKey struct {
 
 	// DeviceID 该 Key 固定从哪张卡发出。必填，避免误用境外卡。
 	DeviceID string `gorm:"size:32;not null" json:"deviceId"`
+
+	// Scopes 该凭证的能力范围，逗号分隔：
+	//   "send"   —— 允许调用 /openapi/v1/sms/send（服务端对服务端）
+	//   "client" —— 仅允许安卓客户端走独立端口的 /api 接口（还要过账号登录）
+	// 空串 = 兼容旧行为，等同 "send"；升级前创建的 Key 行为完全不变。
+	Scopes string `gorm:"size:64" json:"scopes"`
 
 	// AllowedIPs 逗号分隔的 IP / CIDR 白名单；留空表示不限制来源 IP。
 	AllowedIPs string `gorm:"size:512" json:"allowedIps"`

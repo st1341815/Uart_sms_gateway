@@ -46,6 +46,9 @@ const (
 // 恢复时按「备份包里有哪张表就恢复哪张」取交集（见 buildInspect），
 // 所以两个版本的备份包可以互相恢复——但缺表方向（gateway 备份 → forwarder 恢复）
 // 会丢这 4 张表的数据，属预期。
+//
+// devices / register_codes 是客户端接入阶段新增的：
+// devices 必须和 api_keys 一起搬，否则恢复后设备能验签却没有可用的 Key。
 var backupTables = []string{
 	"properties",
 	"text_messages",
@@ -54,6 +57,8 @@ var backupTables = []string{
 	"api_keys",
 	"sms_templates",
 	"api_send_logs",
+	"devices",
+	"register_codes",
 }
 
 // BackupMeta 备份包元信息（meta.json）

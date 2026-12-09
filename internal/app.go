@@ -264,6 +264,8 @@ func autoMigrate(db *gorm.DB) error {
 		&models.APIKey{},
 		&models.SMSTemplate{},
 		&models.APISendLog{},
+		&models.Device{},
+		&models.RegisterCode{},
 	)
 }
 
