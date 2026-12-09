@@ -21,6 +21,23 @@
 
 ---
 
+## [Unreleased] — 安卓客户端接入
+
+**客户端不再共用 `/openapi` 的 AK/SK**，改成「一次性注册码 + 设备密钥对签名」。
+理由：SK 存在 App 里能被 root 提取，而 Keystore 私钥提取不出；服务端只存公钥，
+库被拖走也冒充不了任何设备。
+
+- 新表 `client_devices` / `register_codes`（纯增量，AutoMigrate 自动处理，已纳入备份表清单
+  —— `client_devices` 必须和 `api_keys` 一起搬，否则恢复后设备能验签却没有可用 Key）
+- 注册码：`rc_` + 24 位十六进制，5 分钟有效、一次性、可在管理台撤回
+- 设备：ECDSA P-256 公钥（`-----BEGIN PUBLIC KEY-----`）+ 指纹唯一；吊销后需重新注册
+- 管理端接口（JWT）：`GET/POST /api/clients/register-codes`、`DELETE /api/clients/:id`、
+  `POST /api/clients/:id/revoke`
+- 客户端接口：`POST /client/v1/register`（免认证，凭注册码）、`GET /client/v1/me`（验签）
+- 签名协议文档：`docs/安卓客户端接入协议.md`
+
+---
+
 ## [1.6.4] — 2026-11-30
 
 **定时备份 + 远端存储**。备份不再只能手动下载到本地：可以按 cron 自动跑，跑完直接推到

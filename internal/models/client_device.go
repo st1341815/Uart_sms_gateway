@@ -2,17 +2,17 @@ package models
 
 import "time"
 
-// DeviceStatus 安卓客户端设备的注册状态。
-type DeviceStatus string
+// ClientDeviceStatus 安卓客户端设备的注册状态。
+type ClientDeviceStatus string
 
 const (
-	// DeviceStatusActive 已注册且可用，签名请求会通过
-	DeviceStatusActive DeviceStatus = "active"
-	// DeviceStatusRevoked 已吊销：下一次请求即 401，可重新注册（复用同一行）
-	DeviceStatusRevoked DeviceStatus = "revoked"
+	// ClientDeviceStatusActive 已注册且可用，签名请求会通过
+	ClientDeviceStatusActive ClientDeviceStatus = "active"
+	// ClientDeviceStatusRevoked 已吊销：下一次请求即 401，可重新注册（复用同一行）
+	ClientDeviceStatusRevoked ClientDeviceStatus = "revoked"
 )
 
-// Device 一台注册过的安卓客户端。
+// ClientDevice 一台注册过的安卓客户端。
 //
 // 这是「一机一密」的载体：注册时客户端生成 EC P-256 密钥对（私钥留在
 // Android Keystore / StrongBox 里，永不导出），只上传公钥；之后每次请求
@@ -21,7 +21,7 @@ const (
 //
 // Fingerprint 只用于「识别是不是同一台设备」和审计，不作为认证依据：
 // 它是客户端自报的哈希，可被 root/改机工具伪造。
-type Device struct {
+type ClientDevice struct {
 	ID string `gorm:"primaryKey;size:64" json:"id"` // dev_<uuid>
 	// Fingerprint sha256("uart-sms-v1|ANDROID_ID|packageName|APK证书SHA256")
 	Fingerprint string `gorm:"size:128;uniqueIndex;not null" json:"fingerprint"`
@@ -30,9 +30,10 @@ type Device struct {
 	OSVersion  string `gorm:"size:32" json:"osVersion"`  // Build.VERSION.RELEASE
 	AppVersion string `gorm:"size:32" json:"appVersion"` // 客户端版本号
 
-	// APIKeyID 注册时为该设备自动创建的 API Key。
-	// Key 里 Scopes="client"：只能走独立端口的 App 接口，不能调 /openapi 发短信。
-	APIKeyID string `gorm:"size:64;index" json:"apiKeyId"`
+	// 注意：这里刻意**没有** APIKeyID。
+	// 客户端认证只认 ECDSA 设备签名，不再发 AK/SK —— 多一套凭证只会多一个
+	// 可被 root 提取的秘密（SK 存在 App 私有目录里），而 Keystore 私钥提不出来。
+	// api_keys 表仍然只服务 /openapi 的服务端调用。
 
 	// PublicKey X.509 SubjectPublicKeyInfo（PEM）。客户端公钥，可公开。
 	PublicKey string `gorm:"type:text" json:"-"`
@@ -40,7 +41,7 @@ type Device struct {
 	// Username 注册码绑定的账号，登录时用于校验「设备属于该账号」。
 	Username string `gorm:"size:64;index" json:"username"`
 
-	Status DeviceStatus `gorm:"size:16;index;not null;default:active" json:"status"`
+	Status ClientDeviceStatus `gorm:"size:16;index;not null;default:active" json:"status"`
 
 	CreatedAt  int64  `gorm:"autoCreateTime:milli" json:"createdAt"`
 	UpdatedAt  int64  `gorm:"autoUpdateTime:milli" json:"updatedAt"`
@@ -48,7 +49,7 @@ type Device struct {
 	LastIP     string `gorm:"size:64" json:"lastIp"`
 }
 
-func (Device) TableName() string { return "devices" }
+func (ClientDevice) TableName() string { return "client_devices" }
 
 // RegisterCodeStatus 注册码的可用状态（由 UsedAt / ExpiresAt 推导，不落库）。
 type RegisterCodeStatus string

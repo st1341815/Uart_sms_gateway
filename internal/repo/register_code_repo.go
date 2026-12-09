@@ -26,6 +26,26 @@ func NewRegisterCodeRepo(db *gorm.DB) *RegisterCodeRepo {
 	}
 }
 
+// WithTx 返回绑定到指定事务的副本（注册流程里与 client_devices 同事务）。
+func (r *RegisterCodeRepo) WithTx(tx *gorm.DB) *RegisterCodeRepo {
+	return &RegisterCodeRepo{
+		Repository: orz.NewRepository[models.RegisterCode, string](tx),
+		db:         tx,
+	}
+}
+
+// DeleteUnused 删除一个尚未使用的注册码（管理员撤回）。
+// 已使用的码不删：它是「哪个设备用哪张码注册」的审计线索。
+func (r *RegisterCodeRepo) DeleteUnused(ctx context.Context, code string) (bool, error) {
+	res := r.db.WithContext(ctx).
+		Where("code = ? AND used_at = 0", code).
+		Delete(&models.RegisterCode{})
+	if res.Error != nil {
+		return false, fmt.Errorf("撤回注册码失败: %w", res.Error)
+	}
+	return res.RowsAffected > 0, nil
+}
+
 // Create 写入一条新注册码。
 func (r *RegisterCodeRepo) Create(ctx context.Context, rc *models.RegisterCode) error {
 	if err := r.db.WithContext(ctx).Create(rc).Error; err != nil {

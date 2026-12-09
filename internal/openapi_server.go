@@ -48,6 +48,10 @@ func startOpenAPIListener(cfg config.OpenAPIConfig, handlers *Handlers, logger *
     openapi.POST("/v1/sms/send", handlers.OpenAPI.Send)
     openapi.GET("/v1/templates", handlers.OpenAPI.ListTemplates)
 
+    // 安卓客户端接口。走公网的手机连这里，不连主端口——
+    // 主端口挂着一整套 JWT 管理接口和 SPA 静态资源，能少暴露一层是一层。
+    registerClientRoutes(mini.Group("/client/v1"), handlers)
+
     listener, err := net.Listen("tcp", addr)
     if err != nil {
         logger.Error("开放接口独立端口监听失败，已跳过（主端口不受影响）",

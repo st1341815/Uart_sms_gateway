@@ -47,8 +47,9 @@ const (
 // 所以两个版本的备份包可以互相恢复——但缺表方向（gateway 备份 → forwarder 恢复）
 // 会丢这 4 张表的数据，属预期。
 //
-// devices / register_codes 是客户端接入阶段新增的：
-// devices 必须和 api_keys 一起搬，否则恢复后设备能验签却没有可用的 Key。
+// client_devices / register_codes 是安卓客户端接入阶段新增的：
+// client_devices 必须和 api_keys 一起搬，否则恢复后客户端能验签却没有可用的 Key
+// （每个 client_devices 行都指向一条 scopes=client 的 api_keys）。
 var backupTables = []string{
 	"properties",
 	"text_messages",
@@ -57,7 +58,7 @@ var backupTables = []string{
 	"api_keys",
 	"sms_templates",
 	"api_send_logs",
-	"devices",
+	"client_devices",
 	"register_codes",
 }
 

@@ -37,14 +37,13 @@ func openRepoTestDB(t *testing.T, entities ...any) *gorm.DB {
 	return db
 }
 
-func newTestDevice(id, fingerprint, username string, status models.DeviceStatus) *models.Device {
-	return &models.Device{
+func newTestClientDevice(id, fingerprint, username string, status models.ClientDeviceStatus) *models.ClientDevice {
+	return &models.ClientDevice{
 		ID:          id,
 		Fingerprint: fingerprint,
 		Model:       "Pixel 7",
 		OSVersion:   "14",
 		AppVersion:  "1.0.0",
-		APIKeyID:    "key_" + id,
 		PublicKey:   "-----BEGIN PUBLIC KEY-----\nMOCK\n-----END PUBLIC KEY-----\n",
 		Username:    username,
 		Status:      status,
@@ -52,12 +51,12 @@ func newTestDevice(id, fingerprint, username string, status models.DeviceStatus)
 	}
 }
 
-func TestDeviceRepo_CreateAndFind(t *testing.T) {
-	db := openRepoTestDB(t, &models.Device{})
+func TestClientDeviceRepo_CreateAndFind(t *testing.T) {
+	db := openRepoTestDB(t, &models.ClientDevice{})
 	ctx := context.Background()
-	r := NewDeviceRepo(db)
+	r := NewClientDeviceRepo(db)
 
-	if err := r.Create(ctx, newTestDevice("dev_1", "fp_1", "alice", models.DeviceStatusActive)); err != nil {
+	if err := r.Create(ctx, newTestClientDevice("dev_1", "fp_1", "alice", models.ClientDeviceStatusActive)); err != nil {
 		t.Fatalf("创建设备失败: %v", err)
 	}
 
@@ -68,7 +67,7 @@ func TestDeviceRepo_CreateAndFind(t *testing.T) {
 	if got == nil || got.ID != "dev_1" {
 		t.Fatalf("按指纹未查到设备, got=%+v", got)
 	}
-	if got.Username != "alice" || got.Status != models.DeviceStatusActive {
+	if got.Username != "alice" || got.Status != models.ClientDeviceStatusActive {
 		t.Fatalf("字段不符: %+v", got)
 	}
 	if got.PublicKey == "" {
@@ -81,10 +80,10 @@ func TestDeviceRepo_CreateAndFind(t *testing.T) {
 	}
 }
 
-func TestDeviceRepo_FindMissingReturnsNil(t *testing.T) {
-	db := openRepoTestDB(t, &models.Device{})
+func TestClientDeviceRepo_FindMissingReturnsNil(t *testing.T) {
+	db := openRepoTestDB(t, &models.ClientDevice{})
 	ctx := context.Background()
-	r := NewDeviceRepo(db)
+	r := NewClientDeviceRepo(db)
 
 	if d, err := r.FindByFingerprint(ctx, "nope"); err != nil || d != nil {
 		t.Fatalf("未命中应返回 (nil,nil), got=(%+v,%v)", d, err)
@@ -95,61 +94,60 @@ func TestDeviceRepo_FindMissingReturnsNil(t *testing.T) {
 }
 
 // 同一台手机只能有一行设备记录，否则「一机一密」会被绕过。
-func TestDeviceRepo_DuplicateFingerprintRejected(t *testing.T) {
-	db := openRepoTestDB(t, &models.Device{})
+func TestClientDeviceRepo_DuplicateFingerprintRejected(t *testing.T) {
+	db := openRepoTestDB(t, &models.ClientDevice{})
 	ctx := context.Background()
-	r := NewDeviceRepo(db)
+	r := NewClientDeviceRepo(db)
 
-	if err := r.Create(ctx, newTestDevice("dev_1", "fp_dup", "alice", models.DeviceStatusActive)); err != nil {
+	if err := r.Create(ctx, newTestClientDevice("dev_1", "fp_dup", "alice", models.ClientDeviceStatusActive)); err != nil {
 		t.Fatalf("首次创建失败: %v", err)
 	}
-	err := r.Create(ctx, newTestDevice("dev_2", "fp_dup", "bob", models.DeviceStatusActive))
+	err := r.Create(ctx, newTestClientDevice("dev_2", "fp_dup", "bob", models.ClientDeviceStatusActive))
 	if err == nil {
 		t.Fatal("重复指纹应当被唯一索引拒绝")
 	}
 }
 
-func TestDeviceRepo_UpdateStatus(t *testing.T) {
-	db := openRepoTestDB(t, &models.Device{})
+func TestClientDeviceRepo_UpdateStatus(t *testing.T) {
+	db := openRepoTestDB(t, &models.ClientDevice{})
 	ctx := context.Background()
-	r := NewDeviceRepo(db)
+	r := NewClientDeviceRepo(db)
 
-	if err := r.Create(ctx, newTestDevice("dev_1", "fp_1", "alice", models.DeviceStatusActive)); err != nil {
+	if err := r.Create(ctx, newTestClientDevice("dev_1", "fp_1", "alice", models.ClientDeviceStatusActive)); err != nil {
 		t.Fatalf("创建设备失败: %v", err)
 	}
-	if err := r.UpdateStatus(ctx, "dev_1", models.DeviceStatusRevoked); err != nil {
+	if err := r.UpdateStatus(ctx, "dev_1", models.ClientDeviceStatusRevoked); err != nil {
 		t.Fatalf("更新状态失败: %v", err)
 	}
 	got, _ := r.FindByID(ctx, "dev_1")
-	if got.Status != models.DeviceStatusRevoked {
+	if got.Status != models.ClientDeviceStatusRevoked {
 		t.Fatalf("状态未更新, got=%s", got.Status)
 	}
 
-	if err := r.UpdateStatus(ctx, "dev_nope", models.DeviceStatusRevoked); err == nil {
+	if err := r.UpdateStatus(ctx, "dev_nope", models.ClientDeviceStatusRevoked); err == nil {
 		t.Fatal("更新不存在的设备应当报错")
 	}
 }
 
 // 吊销后重新注册：复用同一行，公钥和 Key 都要被新值覆盖。
-func TestDeviceRepo_SaveOverwritesRevokedDevice(t *testing.T) {
-	db := openRepoTestDB(t, &models.Device{})
+func TestClientDeviceRepo_SaveOverwritesRevokedDevice(t *testing.T) {
+	db := openRepoTestDB(t, &models.ClientDevice{})
 	ctx := context.Background()
-	r := NewDeviceRepo(db)
+	r := NewClientDeviceRepo(db)
 
-	d := newTestDevice("dev_1", "fp_1", "alice", models.DeviceStatusRevoked)
+	d := newTestClientDevice("dev_1", "fp_1", "alice", models.ClientDeviceStatusRevoked)
 	if err := r.Create(ctx, d); err != nil {
 		t.Fatalf("创建设备失败: %v", err)
 	}
 
 	d.PublicKey = "NEW-KEY"
-	d.APIKeyID = "key_new"
-	d.Status = models.DeviceStatusActive
+	d.Status = models.ClientDeviceStatusActive
 	if err := r.Save(ctx, d); err != nil {
 		t.Fatalf("保存失败: %v", err)
 	}
 
 	got, _ := r.FindByID(ctx, "dev_1")
-	if got.PublicKey != "NEW-KEY" || got.APIKeyID != "key_new" || got.Status != models.DeviceStatusActive {
+	if got.PublicKey != "NEW-KEY" || got.Status != models.ClientDeviceStatusActive {
 		t.Fatalf("重新注册未覆盖字段: %+v", got)
 	}
 	if got.CreatedAt != d.CreatedAt {
@@ -157,12 +155,12 @@ func TestDeviceRepo_SaveOverwritesRevokedDevice(t *testing.T) {
 	}
 }
 
-func TestDeviceRepo_TouchLastSeen(t *testing.T) {
-	db := openRepoTestDB(t, &models.Device{})
+func TestClientDeviceRepo_TouchLastSeen(t *testing.T) {
+	db := openRepoTestDB(t, &models.ClientDevice{})
 	ctx := context.Background()
-	r := NewDeviceRepo(db)
+	r := NewClientDeviceRepo(db)
 
-	if err := r.Create(ctx, newTestDevice("dev_1", "fp_1", "alice", models.DeviceStatusActive)); err != nil {
+	if err := r.Create(ctx, newTestClientDevice("dev_1", "fp_1", "alice", models.ClientDeviceStatusActive)); err != nil {
 		t.Fatalf("创建设备失败: %v", err)
 	}
 	if err := r.TouchLastSeen(ctx, "dev_1", "10.0.0.9", 1_700_000_500_000); err != nil {
@@ -174,16 +172,16 @@ func TestDeviceRepo_TouchLastSeen(t *testing.T) {
 	}
 }
 
-func TestDeviceRepo_List(t *testing.T) {
-	db := openRepoTestDB(t, &models.Device{})
+func TestClientDeviceRepo_List(t *testing.T) {
+	db := openRepoTestDB(t, &models.ClientDevice{})
 	ctx := context.Background()
-	r := NewDeviceRepo(db)
+	r := NewClientDeviceRepo(db)
 
-	old := newTestDevice("dev_old", "fp_old", "alice", models.DeviceStatusActive)
+	old := newTestClientDevice("dev_old", "fp_old", "alice", models.ClientDeviceStatusActive)
 	old.CreatedAt = 1_000
-	fresh := newTestDevice("dev_new", "fp_new", "alice", models.DeviceStatusActive)
+	fresh := newTestClientDevice("dev_new", "fp_new", "alice", models.ClientDeviceStatusActive)
 	fresh.CreatedAt = 2_000
-	for _, d := range []*models.Device{old, fresh} {
+	for _, d := range []*models.ClientDevice{old, fresh} {
 		if err := r.Create(ctx, d); err != nil {
 			t.Fatalf("创建设备失败: %v", err)
 		}
@@ -197,7 +195,7 @@ func TestDeviceRepo_List(t *testing.T) {
 		t.Fatalf("应按创建时间倒序, got=%+v", list)
 	}
 
-	empty, err := NewDeviceRepo(openRepoTestDB(t, &models.Device{})).List(ctx)
+	empty, err := NewClientDeviceRepo(openRepoTestDB(t, &models.ClientDevice{})).List(ctx)
 	if err != nil {
 		t.Fatalf("空列表查询失败: %v", err)
 	}
@@ -206,8 +204,8 @@ func TestDeviceRepo_List(t *testing.T) {
 	}
 }
 
-func TestDeviceRepo_PublicKeyHiddenFromJSON(t *testing.T) {
-	d := newTestDevice("dev_1", "fp_1", "alice", models.DeviceStatusActive)
+func TestClientDeviceRepo_PublicKeyHiddenFromJSON(t *testing.T) {
+	d := newTestClientDevice("dev_1", "fp_1", "alice", models.ClientDeviceStatusActive)
 	// PublicKey 标了 json:"-"，确认没有意外泄漏到接口响应里。
 	if strings.Contains(mustJSON(t, d), "BEGIN PUBLIC KEY") {
 		t.Fatal("公钥不应出现在 JSON 序列化结果里")

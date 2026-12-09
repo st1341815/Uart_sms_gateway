@@ -36,6 +36,12 @@ type Handlers struct {
 	Probe          *handler.ProbeHandler
 	Backup         *handler.BackupHandler
 	BackupSchedule *handler.BackupScheduleHandler
+
+	// 安卓客户端接入（阶段 3）
+	ClientAdmin *handler.ClientAdminHandler
+	ClientAPI   *handler.ClientAPIHandler
+	// ClientAuth 客户端签名校验中间件，独立端口也要用同一份
+	ClientAuth echo.MiddlewareFunc
 }
 
 func Run(configPath string) {
@@ -177,6 +183,16 @@ func setup(app *orz.App, configPath string) error {
 	backupScheduleService := service.NewBackupScheduleService(logger, backupService, propertyService, secretBox)
 	backupScheduleHandler := handler.NewBackupScheduleHandler(logger, backupScheduleService, accountService)
 
+	// 安卓客户端接入：注册码（一次性闸门）→ 设备（ECDSA 公钥）→ 签名验签。
+	// 客户端不用 AK/SK：私钥留在 Android Keystore 里提不出来，比下发 secret 更硬。
+	clientDeviceRepo := repo.NewClientDeviceRepo(db)
+	registerCodeRepo := repo.NewRegisterCodeRepo(db)
+	registerCodeService := service.NewRegisterCodeService(logger, registerCodeRepo)
+	clientDeviceService := service.NewClientDeviceService(logger, db, clientDeviceRepo, registerCodeRepo)
+	clientAuthService := service.NewClientAuthService(logger, clientDeviceRepo)
+	clientAdminHandler := handler.NewClientAdminHandler(logger, registerCodeService, clientDeviceService)
+	clientAPIHandler := handler.NewClientAPIHandler(logger, clientDeviceService)
+
 	handlers := &Handlers{
 		Auth:           authHandler,
 		Credential:     credentialHandler,
@@ -190,6 +206,9 @@ func setup(app *orz.App, configPath string) error {
 		Probe:          probeHandler,
 		Backup:         backupHandler,
 		BackupSchedule: backupScheduleHandler,
+		ClientAdmin:    clientAdminHandler,
+		ClientAPI:      clientAPIHandler,
+		ClientAuth:     middleware.ClientAuth(clientAuthService),
 	}
 
 	// 10. 设置 API 路由
@@ -264,9 +283,21 @@ func autoMigrate(db *gorm.DB) error {
 		&models.APIKey{},
 		&models.SMSTemplate{},
 		&models.APISendLog{},
-		&models.Device{},
+		&models.ClientDevice{},
 		&models.RegisterCode{},
 	)
+}
+
+// registerClientRoutes 挂安卓客户端接口。
+//
+// 注册接口必须免认证——它是全系统唯一的无凭证入口，凭一次性注册码换取设备身份。
+// 其余接口统一走 ECDSA 验签，用子 group 显式隔离，避免「一个 Group 挂到底」
+// 把免认证接口和受保护接口混在同一层中间件里（漏挂一次就是洞）。
+func registerClientRoutes(g *echo.Group, handlers *Handlers) {
+	g.POST("/register", handlers.ClientAPI.Register)
+
+	authed := g.Group("", handlers.ClientAuth)
+	authed.GET("/me", handlers.ClientAPI.Me)
 }
 
 // setupApi 设置API路由
@@ -301,6 +332,11 @@ func setupApi(app *orz.App, handlers *Handlers, appConfig *config.AppConfig, log
 			// 前端有个 SPA 路由就叫 /openapi，若把裸路径也跳过静态中间件，
 			// 它就拿不到 index.html 回退，直接 404（原 README 里的「已知问题」）。
 			if strings.HasPrefix(c.Request().RequestURI, "/openapi/") {
+				return true
+			}
+			// 客户端接口同理：GET /client/v1/me 若被 HTML5 回退接走，
+			// 会返回 index.html(200)，handler 根本不执行——表现为「接口永远 200 但不是 JSON」。
+			if strings.HasPrefix(c.Request().RequestURI, "/client/") {
 				return true
 			}
 			if strings.HasPrefix(c.Request().RequestURI, "/health") {
@@ -372,7 +408,7 @@ func setupApi(app *orz.App, handlers *Handlers, appConfig *config.AppConfig, log
 	api.DELETE("/messages/:id", handlers.TextMessage.Delete)
 	api.DELETE("/messages", handlers.TextMessage.Clear)
 
-	// Device API (新增)
+	// ClientDevice API (新增)
 	api.GET("/devices", handlers.Serial.ListDevices)
 	api.PUT("/devices/:id/name", handlers.Serial.RenameDevice) // 修改 SIM 卡显示名称
 	// 手工补录本机号码：境外/漫游卡不写 SIM 卡 MSISDN 字段，读取必然为空
@@ -420,6 +456,19 @@ func setupApi(app *orz.App, handlers *Handlers, appConfig *config.AppConfig, log
 	api.GET("/backup/remote/download", handlers.BackupSchedule.DownloadRemote)
 	api.DELETE("/backup/remote", handlers.BackupSchedule.DeleteRemote)
 	api.POST("/backup/remote/restore", handlers.BackupSchedule.RestoreRemote)
+
+	// 安卓客户端接入 —— 管理端（JWT）：发注册码、看设备台账
+	api.GET("/clients", handlers.ClientAdmin.ListDevices)
+	api.DELETE("/clients/:id", handlers.ClientAdmin.DeleteDevice)
+	api.POST("/clients/:id/revoke", handlers.ClientAdmin.RevokeDevice)
+	api.GET("/clients/register-codes", handlers.ClientAdmin.ListRegisterCodes)
+	api.POST("/clients/register-codes", handlers.ClientAdmin.CreateRegisterCode)
+	api.DELETE("/clients/register-codes/:code", handlers.ClientAdmin.RevokeRegisterCode)
+
+	// 安卓客户端接口（ECDSA 验签）。
+	// 主端口也挂一份，纯粹为了在内网用 curl/浏览器直连调试；
+	// 手机走公网时应该连 App.OpenAPI 独立端口（那里有独立的 IPExtractor 信任边界）。
+	registerClientRoutes(e.Group("/client/v1"), handlers)
 
 	// 健康检查接口（无需认证）
 	e.GET("/health", func(c echo.Context) error {

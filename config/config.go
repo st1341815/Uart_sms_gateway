@@ -12,6 +12,10 @@ type AppConfig struct {
 //
 // 留空 ListenAddr 时行为与旧版本完全一致（只有一个监听端口），
 // 升级即可用、不强制改部署。这是有意的安全默认值。
+//
+// 该端口同时承载两类对外接口：`/openapi/*`（服务端对服务端，AK/SK 签名）
+// 和 `/client/v1/*`（安卓客户端，ECDSA 设备签名）。
+// 配置键沿用 OpenAPI 不改名——改名会破坏已有部署的 config.yaml。
 type OpenAPIConfig struct {
 	// ListenAddr 独立端口监听地址，如 "0.0.0.0:18080"；留空不启用
 	ListenAddr string `json:"ListenAddr"`
