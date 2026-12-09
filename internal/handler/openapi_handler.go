@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 
 	"github.com/dushixiang/uart_sms_forwarder/internal/models"
@@ -153,35 +152,12 @@ func (h *OpenAPIHandler) authenticate(c echo.Context, body []byte) (*models.APIK
 	return key, nil
 }
 
-// clientIP 取真实客户端 IP（优先 X-Real-IP，其次 X-Forwarded-For，最后 RemoteAddr）
+// clientIP 取客户端 IP。
+//
+// 信任边界交给所在 Echo 实例的 IPExtractor 决定，这里不再自己读头：
+//   - 主端口（8080）：orz 配置的是 X-Real-IP extractor，行为与旧版本一致；
+//   - 开放接口独立端口：extractor 只对 App.OpenAPI.TrustedProxy 放行转发头，
+//     其余来源一律用 TCP 对端地址，避免「伪造 X-Real-IP 绕过 IP 白名单」。
 func clientIP(c echo.Context) string {
-	if v := c.Request().Header.Get("X-Real-IP"); v != "" {
-		return v
-	}
-	if v := c.Request().Header.Get("X-Forwarded-For"); v != "" {
-		// 取第一个
-		if i := len(v); i > 0 {
-			for j := 0; j < len(v); j++ {
-				if v[j] == ',' {
-					return trimSpace(v[:j])
-				}
-			}
-		}
-		return trimSpace(v)
-	}
-	host, _, err := net.SplitHostPort(c.Request().RemoteAddr)
-	if err != nil {
-		return c.Request().RemoteAddr
-	}
-	return host
-}
-
-func trimSpace(s string) string {
-	for len(s) > 0 && (s[0] == ' ' || s[0] == '\t') {
-		s = s[1:]
-	}
-	for len(s) > 0 && (s[len(s)-1] == ' ' || s[len(s)-1] == '\t') {
-		s = s[:len(s)-1]
-	}
-	return s
+	return c.RealIP()
 }

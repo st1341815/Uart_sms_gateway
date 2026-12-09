@@ -1,10 +1,24 @@
 package config
 
 type AppConfig struct {
-	JWT    JWTConfig         `json:"JWT"`
-	Users  map[string]string `json:"Users"`  // 用户名 -> bcrypt加密的密码
-	Serial SerialConfig      `json:"Serial"` // 串口配置（支持多设备）
-	OIDC   *OIDCConfig       `json:"OIDC"`   // OIDC配置（可选）
+	JWT     JWTConfig         `json:"JWT"`
+	Users   map[string]string `json:"Users"`   // 用户名 -> bcrypt加密的密码
+	Serial  SerialConfig      `json:"Serial"`  // 串口配置（支持多设备）
+	OIDC    *OIDCConfig       `json:"OIDC"`    // OIDC配置（可选）
+	OpenAPI OpenAPIConfig     `json:"OpenAPI"` // 开放接口独立端口（可选，留空则不启用）
+}
+
+// OpenAPIConfig 开放接口独立端口配置。
+//
+// 留空 ListenAddr 时行为与旧版本完全一致（只有一个监听端口），
+// 升级即可用、不强制改部署。这是有意的安全默认值。
+type OpenAPIConfig struct {
+	// ListenAddr 独立端口监听地址，如 "0.0.0.0:18080"；留空不启用
+	ListenAddr string `json:"ListenAddr"`
+	// TrustedProxy 可信反代的来源 IP（通常是 "127.0.0.1"）。
+	// 只有来自该 IP 的连接才允许读 X-Real-IP / X-Forwarded-For；
+	// 留空则完全忽略这些头，一律用 TCP 对端地址。
+	TrustedProxy string `json:"TrustedProxy"`
 }
 
 // JWTConfig JWT配置

@@ -195,6 +195,9 @@ func setup(app *orz.App, configPath string) error {
 	// 10. 设置 API 路由
 	setupApi(app, handlers, &appConfig, logger)
 
+	// 10.1 开放接口独立端口（App.OpenAPI.ListenAddr 为空则跳过，行为同旧版本）
+	startOpenAPIListener(appConfig.OpenAPI, handlers, logger)
+
 	// 11. 启动后台服务
 	background := context.Background()
 	// 启动所有设备服务
