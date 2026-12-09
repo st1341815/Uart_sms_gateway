@@ -43,6 +43,26 @@
   - 分组带上 `deviceId`：同一号码可能同时跟国内卡、境外卡有往来，只按号码合并会把两条独立的通信线搅在一起
   - 只取最近 N 条而不是最早 N 条——手机端打开会话要看到的是刚聊的，不是三个月前的第一句
   - ⚠️ 可见性仍是**单用户假设**：任何已注册客户端可看全部卡的会话；做多人必须加归属字段并在查询层过滤
+- 未读状态：新表 `conversation_read_cursors`（「短信卡 + 对方号码」→ 已读到哪条），
+  `GET /client/v1/conversations` 的 `unreadCount` 从「恒为 0」变成真实值
+  - 位点存 `(last_read_at, last_read_id)` 复合而非逐条打标记：短信不可变，「读到哪」是单调标量，
+    一次 UPDATE 换 N 条写入；带 id 是因为补发重试和串口批量回执会在同一毫秒落多条，
+    只比时间会把后半批漏成未读
+  - 位点**只前进不回退**（UPSERT ... WHERE 更前进），重复/乱序调用不会把已读变回未读，可安全重试
+  - 位点不绑 `client_device`：换手机、重装 App 会重新注册拿到新设备 id，
+    绑设备的话已读状态全丢——换个手机红点全回来，用户只会认为「这 App 乱标未读」
+  - 未读只数 `incoming`；自己发出去的不需要读
+- 标记已读：`POST /client/v1/conversations/:peer/read`（`messageId` 省略 = 读到最新）、
+  `POST /client/v1/conversations/read-all`（批量 UPSERT，不是逐会话往返）
+- 启动时幂等补历史位点（`INSERT OR IGNORE`）：不 seed 的话升级后几百个老会话全变红点，
+  真正的新未读反而看不见。失败不阻断启动
+- **会话列表从「全表物化 + 内存分组」改成单条 SQL 聚合**。旧实现
+  `Find(&messages)` 把整表拉进 Go 再 map 分组，3 万条短信就是几十 MB 结构体 + 一次大 GC，
+  而结果只有几百个会话；现在用 `ROW_NUMBER()` 窗口函数一次取齐「会话 + 最后一条消息 + 未读数」，
+  顺手删掉了 O(n²) 的手写冒泡排序
+  - `COALESCE(device_id,'')`：`DeviceID` 列允许 NULL（字段引入前的历史数据），
+    SQLite 里 `NULL <> ''` 为 NULL（假），不 COALESCE 会让这些老会话整条消失
+  - 最后一条消息不能用 `MAX(created_at)` 回表 JOIN —— 同毫秒多条会等值命中多行，把会话数翻倍
 - 签名协议文档：`docs/安卓客户端接入协议.md`
 
 ---

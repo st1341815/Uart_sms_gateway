@@ -65,6 +65,17 @@ func setup(app *orz.App, configPath string) error {
 		return err
 	}
 
+	// 1.1 给历史会话补初始已读位点。
+	//
+	// 位点为空 = 「一切都没读过」。不 seed 的话，升级到本版本后第一次打开
+	// 客户端，已有的几百个老会话会全部标红，真正的未读反而看不见。
+	// 幂等（INSERT OR IGNORE），失败不阻断启动：最坏结果只是老会话全显未读，
+	// 用户在 App 里点一次「全部已读」即可自愈。
+	if _, err := service.NewConversationCursorService(logger, db).
+		EnsureSeeded(context.Background()); err != nil {
+		logger.Warn("初始化会话已读位点失败（不影响启动）", zap.Error(err))
+	}
+
 	// 2. 读取应用配置
 	var appConfig config.AppConfig
 	_config := app.GetConfig()
@@ -193,8 +204,10 @@ func setup(app *orz.App, configPath string) error {
 	// 客户端发短信：复用同一套串口发送、模板渲染与手机号限流，
 	// 只是审计与每分钟限流的维度换成「哪台客户端」。
 	clientMessageService := service.NewClientMessageService(logger, db, deviceManager, templateService, textMessageService)
+	conversationCursorService := service.NewConversationCursorService(logger, db)
 	clientAdminHandler := handler.NewClientAdminHandler(logger, registerCodeService, clientDeviceService)
-	clientAPIHandler := handler.NewClientAPIHandler(logger, clientDeviceService, clientMessageService, templateService)
+	clientAPIHandler := handler.NewClientAPIHandler(logger, clientDeviceService, clientMessageService,
+		conversationCursorService, templateService)
 
 	handlers := &Handlers{
 		Auth:           authHandler,
@@ -288,6 +301,7 @@ func autoMigrate(db *gorm.DB) error {
 		&models.APISendLog{},
 		&models.ClientDevice{},
 		&models.RegisterCode{},
+		&models.ConversationReadCursor{},
 	)
 }
 
@@ -306,6 +320,9 @@ func registerClientRoutes(g *echo.Group, handlers *Handlers) {
 	authed.POST("/messages", handlers.ClientAPI.SendSMS)
 	authed.GET("/conversations", handlers.ClientAPI.ListConversations)
 	authed.GET("/conversations/:peer/messages", handlers.ClientAPI.ListConversationMessages)
+	// 已读标记是 POST：它有副作用（写位点），不该被当成可缓存的读操作。
+	authed.POST("/conversations/:peer/read", handlers.ClientAPI.MarkConversationRead)
+	authed.POST("/conversations/read-all", handlers.ClientAPI.MarkAllConversationsRead)
 }
 
 // setupApi 设置API路由

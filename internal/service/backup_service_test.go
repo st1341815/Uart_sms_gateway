@@ -131,6 +131,7 @@ func newBackupTestDB(t *testing.T) (*gorm.DB, string) {
 		&models.APISendLog{},
 		&models.ClientDevice{},
 		&models.RegisterCode{},
+		&models.ConversationReadCursor{},
 	); err != nil {
 		t.Fatalf("迁移测试数据库失败: %v", err)
 	}

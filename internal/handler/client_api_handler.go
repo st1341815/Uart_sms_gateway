@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -18,6 +20,7 @@ type ClientAPIHandler struct {
 	logger    *zap.Logger
 	devices   *service.ClientDeviceService
 	messages  *service.ClientMessageService
+	cursors   *service.ConversationCursorService
 	templates *service.TemplateService
 }
 
@@ -25,12 +28,14 @@ func NewClientAPIHandler(
 	logger *zap.Logger,
 	devices *service.ClientDeviceService,
 	messages *service.ClientMessageService,
+	cursors *service.ConversationCursorService,
 	templates *service.TemplateService,
 ) *ClientAPIHandler {
 	return &ClientAPIHandler{
 		logger:    logger,
 		devices:   devices,
 		messages:  messages,
+		cursors:   cursors,
 		templates: templates,
 	}
 }
@@ -193,5 +198,80 @@ func (h *ClientAPIHandler) ListConversationMessages(c echo.Context) error {
 	return c.JSON(http.StatusOK, apiResponse{
 		Success: true, Code: "OK", Message: "ok",
 		Data: map[string]any{"messages": msgs, "total": len(msgs)},
+	})
+}
+
+// markReadRequest 标记已读的请求体。
+//
+// deviceId 与 GET 一样可省略（= 多卡场景下由客户端显式指定）。
+// messageId 省略表示「读到最新一条」——这是 App 打开会话时最常用的形态。
+type markReadRequest struct {
+	DeviceID  string `json:"deviceId"`
+	MessageID string `json:"messageId"`
+}
+
+// MarkConversationRead POST /client/v1/conversations/:peer/read
+//
+// 位点只前进不回退，因此可以安全重试：重复请求不会把已读变回未读。
+// 返回的 unreadCount 是标记**之后**的真实未读数——如果标记的同时又进了
+// 新短信，它会大于 0，客户端据此决定角标要不要继续亮。
+func (h *ClientAPIHandler) MarkConversationRead(c echo.Context) error {
+	var req markReadRequest
+	// 允许空 body（直接 POST 就是「读到最新」），但**非法 JSON 不能静默当空 body**：
+	// 那样 messageId 会被悄悄丢掉，客户端以为「标到这条」实际标到最新——查不出来的错。
+	if err := c.Bind(&req); err != nil {
+		if !errors.Is(err, io.EOF) && !errors.Is(err, echo.ErrUnsupportedMediaType) {
+			return c.JSON(http.StatusBadRequest, apiResponse{
+				Success: false, Code: "INVALID_JSON", Message: "请求体不是合法 JSON"})
+		}
+		req = markReadRequest{}
+	}
+
+	dev := middleware.GetClientDevice(c)
+	updatedBy := ""
+	if dev != nil {
+		updatedBy = dev.ID
+	}
+
+	res, err := h.cursors.MarkRead(c.Request().Context(),
+		req.DeviceID, c.Param("peer"), req.MessageID, updatedBy)
+	if err != nil {
+		e := service.AsAPIError(err)
+		return c.JSON(e.HTTPStatus, apiResponse{Success: false, Code: e.Code, Message: e.Message})
+	}
+	return c.JSON(http.StatusOK, apiResponse{
+		Success: true, Code: "OK", Message: "ok", Data: res,
+	})
+}
+
+// MarkAllConversationsRead POST /client/v1/conversations/read-all
+//
+// 整个卡（或全部卡）一键已读。做成一次批量 UPSERT 而不是逐会话标记：
+// 上百个会话逐条往返太慢，且中途有新短信插入会漏标。
+func (h *ClientAPIHandler) MarkAllConversationsRead(c echo.Context) error {
+	var req markReadRequest
+	// 同上：空 body 合法，非法 JSON 报错。
+	if err := c.Bind(&req); err != nil {
+		if !errors.Is(err, io.EOF) && !errors.Is(err, echo.ErrUnsupportedMediaType) {
+			return c.JSON(http.StatusBadRequest, apiResponse{
+				Success: false, Code: "INVALID_JSON", Message: "请求体不是合法 JSON"})
+		}
+		req = markReadRequest{}
+	}
+
+	dev := middleware.GetClientDevice(c)
+	updatedBy := ""
+	if dev != nil {
+		updatedBy = dev.ID
+	}
+
+	n, err := h.cursors.MarkAllRead(c.Request().Context(), req.DeviceID, updatedBy)
+	if err != nil {
+		e := service.AsAPIError(err)
+		return c.JSON(e.HTTPStatus, apiResponse{Success: false, Code: e.Code, Message: e.Message})
+	}
+	return c.JSON(http.StatusOK, apiResponse{
+		Success: true, Code: "OK", Message: "ok",
+		Data: map[string]any{"updated": n},
 	})
 }

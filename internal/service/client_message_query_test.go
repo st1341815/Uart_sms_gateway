@@ -14,12 +14,15 @@ import (
 func newQuerySvc(t *testing.T) *ClientMessageService {
 	t.Helper()
 	svc := newClientMsgSvc(t, newTestDM())
-	if err := svc.db.AutoMigrate(&models.TextMessage{}); err != nil {
-		t.Fatalf("迁移 text_messages 失败: %v", err)
+	if err := svc.db.AutoMigrate(&models.TextMessage{}, &models.ConversationReadCursor{}); err != nil {
+		t.Fatalf("迁移失败: %v", err)
 	}
 	// 共享内存库，先清干净
 	if err := svc.db.Where("1 = 1").Delete(&models.TextMessage{}).Error; err != nil {
 		t.Fatalf("清理 text_messages 失败: %v", err)
+	}
+	if err := svc.db.Where("1 = 1").Delete(&models.ConversationReadCursor{}).Error; err != nil {
+		t.Fatalf("清理 conversation_read_cursors 失败: %v", err)
 	}
 	return svc
 }

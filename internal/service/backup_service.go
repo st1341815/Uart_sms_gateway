@@ -48,8 +48,14 @@ const (
 // 会丢这 4 张表的数据，属预期。
 //
 // client_devices / register_codes 是安卓客户端接入阶段新增的：
-// client_devices 必须和 api_keys 一起搬，否则恢复后客户端能验签却没有可用的 Key
-// （每个 client_devices 行都指向一条 scopes=client 的 api_keys）。
+// 前者是客户端设备身份（ECDSA 公钥），后者是一次性注册码。
+//
+// ⚠️ 早先这里写过「client_devices 必须和 api_keys 一起搬，否则客户端能验签
+// 却没有可用的 Key」——已不成立：客户端认证只认设备签名，ClientDevice 上
+// 没有、也不该有 APIKeyID。
+//
+// conversation_read_cursors 是未读功能新增的：位点丢了不会丢数据，
+// 但会让所有历史会话重新变成未读，恢复后体验上像「全都没看过」。
 var backupTables = []string{
 	"properties",
 	"text_messages",
@@ -60,6 +66,7 @@ var backupTables = []string{
 	"api_send_logs",
 	"client_devices",
 	"register_codes",
+	"conversation_read_cursors",
 }
 
 // BackupMeta 备份包元信息（meta.json）
