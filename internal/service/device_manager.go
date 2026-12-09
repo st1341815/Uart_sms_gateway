@@ -489,6 +489,28 @@ func (dm *DeviceManager) GetAllDeviceConfigs() []config.DeviceConfig {
 	return configs
 }
 
+// ConnectedDeviceIDs 当前串口已连接（可立即发送）的设备 ID 列表，按配置声明顺序。
+//
+// 与 GetAllStatus 的区别：这里只读 connected 标志，不碰设备缓存。
+// 「挑一张能用的卡发短信」不需要 ICCID/信号这些字段，也就没必要为此
+// 把每台设备的状态快照都复制一遍。
+func (dm *DeviceManager) ConnectedDeviceIDs() []string {
+	dm.mu.RLock()
+	defer dm.mu.RUnlock()
+
+	ids := make([]string, 0, len(dm.order))
+	for _, id := range dm.order {
+		ss, ok := dm.devices[id]
+		if !ok {
+			continue
+		}
+		if _, connected := ss.getConnectionInfo(); connected {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 // GetAllStatus 获取所有设备状态（按配置声明顺序，保证前端下拉顺序稳定）
 func (dm *DeviceManager) GetAllStatus() []*DeviceStatus {
 	dm.mu.RLock()

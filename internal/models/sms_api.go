@@ -48,13 +48,18 @@ type SMSTemplate struct {
 
 func (SMSTemplate) TableName() string { return "sms_templates" }
 
-// APISendLog 通过开放接口发出的短信记录。
+// APISendLog 通过开放接口 / 安卓客户端发出的短信记录。
 // 同时承担两件事：① 审计  ② 双维度限流（按手机号 / 按 Key）的计数来源。
+//
+// 客户端通道也写这张表：手机号维度的限流必须两条通道共享，
+// 否则换个入口就能把「同一号码 24 小时 10 条」翻倍。
 type APISendLog struct {
-	ID         string `gorm:"primaryKey;size:64" json:"id"`
-	KeyID      string `gorm:"index:idx_api_send_key_time,priority:1;size:64" json:"keyId"`
-	AccessKey  string `gorm:"size:64" json:"accessKey"`
-	DeviceID   string `gorm:"size:32" json:"deviceId"`
+	ID        string `gorm:"primaryKey;size:64" json:"id"`
+	KeyID     string `gorm:"index:idx_api_send_key_time,priority:1;size:64" json:"keyId"`
+	AccessKey string `gorm:"size:64" json:"accessKey"`
+	// ClientDeviceID 安卓客户端设备 ID。走 /openapi 时为空，走客户端时 KeyID 为空。
+	ClientDeviceID string `gorm:"size:64;index" json:"clientDeviceId"`
+	DeviceID       string `gorm:"size:32" json:"deviceId"`
 	Phone      string `gorm:"index:idx_api_send_phone_time,priority:1;size:32" json:"phone"`
 	TemplateID string `gorm:"size:64" json:"templateId"`
 	Content    string `gorm:"type:text" json:"content"`

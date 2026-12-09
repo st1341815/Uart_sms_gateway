@@ -161,15 +161,24 @@ func (s *OpenAPIService) Send(ctx context.Context, key *models.APIKey, req SendR
 
 // checkPhoneLimit 按手机号限流：60 秒 1 条 + 24 小时 10 条
 func (s *OpenAPIService) checkPhoneLimit(ctx context.Context, phone string) error {
+	return checkPhoneSendLimit(ctx, s.db, s.logger, phone)
+}
+
+// checkPhoneSendLimit 按手机号限流（包级，供 /openapi 与安卓客户端两条通道共用）。
+//
+// 为什么必须共用：限流的事实来源是 api_send_logs 里「这个号码最近发过几次」。
+// 如果客户端另算一套，攻击者只要在两个入口之间来回切换，
+// 「24 小时 10 条」就变成 20 条，而话费是真的。
+func checkPhoneSendLimit(ctx context.Context, db *gorm.DB, logger *zap.Logger, phone string) error {
 	now := time.Now()
 
 	// 24 小时条数（查库，重启不失效）
 	var daily int64
-	if err := s.db.WithContext(ctx).Model(&models.APISendLog{}).
+	if err := db.WithContext(ctx).Model(&models.APISendLog{}).
 		Where("phone = ? AND status = ? AND created_at > ?",
 			phone, "accepted", now.Add(-24*time.Hour).UnixMilli()).
 		Count(&daily).Error; err != nil {
-		s.logger.Error("统计手机号日发送量失败", zap.Error(err))
+		logger.Error("统计手机号日发送量失败", zap.Error(err))
 		// 统计失败时不阻断业务，但要记录
 	}
 	if daily >= PhoneDailyLimit {
@@ -179,7 +188,7 @@ func (s *OpenAPIService) checkPhoneLimit(ctx context.Context, phone string) erro
 
 	// 60 秒间隔
 	var last models.APISendLog
-	err := s.db.WithContext(ctx).
+	err := db.WithContext(ctx).
 		Where("phone = ? AND status = ?", phone, "accepted").
 		Order("created_at DESC").Limit(1).Find(&last).Error
 	if err == nil && last.CreatedAt > 0 {
@@ -229,7 +238,7 @@ func (s *OpenAPIService) checkKeyLimit(key *models.APIKey) error {
 // ---- 记录 ----
 
 func (s *OpenAPIService) recordSend(ctx context.Context, key *models.APIKey, phone, tpl, content, msgID, ip, status, reason string) {
-	log := &models.APISendLog{
+	insertSendLog(ctx, s.db, s.logger, &models.APISendLog{
 		ID:         uuid.NewString(),
 		KeyID:      key.ID,
 		AccessKey:  key.AccessKey,
@@ -242,9 +251,14 @@ func (s *OpenAPIService) recordSend(ctx context.Context, key *models.APIKey, pho
 		MessageID:  msgID,
 		ClientIP:   ip,
 		CreatedAt:  time.Now().UnixMilli(),
-	}
-	if err := s.db.WithContext(ctx).Create(log).Error; err != nil {
-		s.logger.Error("保存开放接口发送记录失败", zap.Error(err))
+	})
+}
+
+// insertSendLog 写一条发送日志（包级，两条通道共用）。
+// 写失败只记日志、不影响主流程：审计不该让一笔已经发出去的短信变成"失败"。
+func insertSendLog(ctx context.Context, db *gorm.DB, logger *zap.Logger, log *models.APISendLog) {
+	if err := db.WithContext(ctx).Create(log).Error; err != nil {
+		logger.Error("保存发送记录失败", zap.Error(err))
 	}
 }
 

@@ -190,8 +190,11 @@ func setup(app *orz.App, configPath string) error {
 	registerCodeService := service.NewRegisterCodeService(logger, registerCodeRepo)
 	clientDeviceService := service.NewClientDeviceService(logger, db, clientDeviceRepo, registerCodeRepo)
 	clientAuthService := service.NewClientAuthService(logger, clientDeviceRepo)
+	// 客户端发短信：复用同一套串口发送、模板渲染与手机号限流，
+	// 只是审计与每分钟限流的维度换成「哪台客户端」。
+	clientMessageService := service.NewClientMessageService(logger, db, deviceManager, templateService)
 	clientAdminHandler := handler.NewClientAdminHandler(logger, registerCodeService, clientDeviceService)
-	clientAPIHandler := handler.NewClientAPIHandler(logger, clientDeviceService)
+	clientAPIHandler := handler.NewClientAPIHandler(logger, clientDeviceService, clientMessageService, templateService)
 
 	handlers := &Handlers{
 		Auth:           authHandler,
@@ -298,6 +301,9 @@ func registerClientRoutes(g *echo.Group, handlers *Handlers) {
 
 	authed := g.Group("", handlers.ClientAuth)
 	authed.GET("/me", handlers.ClientAPI.Me)
+	authed.GET("/devices", handlers.ClientAPI.ListSendDevices)
+	authed.GET("/templates", handlers.ClientAPI.ListTemplates)
+	authed.POST("/messages", handlers.ClientAPI.SendSMS)
 }
 
 // setupApi 设置API路由

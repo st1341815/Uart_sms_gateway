@@ -14,12 +14,24 @@ import (
 //
 // 只有注册这一个入口是免认证的，其余全部经过 ClientAuth 中间件验签。
 type ClientAPIHandler struct {
-	logger  *zap.Logger
-	devices *service.ClientDeviceService
+	logger    *zap.Logger
+	devices   *service.ClientDeviceService
+	messages  *service.ClientMessageService
+	templates *service.TemplateService
 }
 
-func NewClientAPIHandler(logger *zap.Logger, devices *service.ClientDeviceService) *ClientAPIHandler {
-	return &ClientAPIHandler{logger: logger, devices: devices}
+func NewClientAPIHandler(
+	logger *zap.Logger,
+	devices *service.ClientDeviceService,
+	messages *service.ClientMessageService,
+	templates *service.TemplateService,
+) *ClientAPIHandler {
+	return &ClientAPIHandler{
+		logger:    logger,
+		devices:   devices,
+		messages:  messages,
+		templates: templates,
+	}
 }
 
 // Register POST /client/v1/register
@@ -76,5 +88,72 @@ func (h *ClientAPIHandler) Me(c echo.Context) error {
 			"lastSeenAt": dev.LastSeenAt,
 			"serverTime": time.Now().UnixMilli(), // 手机时钟偏差自查
 		},
+	})
+}
+
+// SendSMS POST /client/v1/messages
+//
+// 真正用得上设备身份的接口。deviceId 可省略：只有一张卡时自动用它，
+// 多张在线卡时强制客户端显式指定——自动挑卡在双卡场景会变成「话费充到了另一张卡上」。
+func (h *ClientAPIHandler) SendSMS(c echo.Context) error {
+	dev := middleware.GetClientDevice(c)
+	if dev == nil {
+		return c.JSON(http.StatusUnauthorized, apiResponse{
+			Success: false, Code: "MISSING_AUTH", Message: "未认证",
+		})
+	}
+
+	var req service.ClientSendRequest
+	if err := c.Bind(&req); err != nil {
+		return c.JSON(http.StatusBadRequest, apiResponse{
+			Success: false, Code: "INVALID_JSON", Message: "请求体不是合法 JSON",
+		})
+	}
+
+	result, err := h.messages.Send(c.Request().Context(), dev, req, c.RealIP())
+	if err != nil {
+		e := service.AsAPIError(err)
+		return c.JSON(e.HTTPStatus, apiResponse{
+			Success: false, Code: e.Code, Message: e.Message,
+		})
+	}
+	return c.JSON(http.StatusOK, apiResponse{
+		Success: true, Code: "OK", Message: "已受理", Data: result,
+	})
+}
+
+// ListSendDevices GET /client/v1/devices
+//
+// 客户端选卡用。只暴露「能不能发」相关的字段，不含 ICCID/IMSI 这类敏感标识。
+func (h *ClientAPIHandler) ListSendDevices(c echo.Context) error {
+	return c.JSON(http.StatusOK, apiResponse{
+		Success: true, Code: "OK", Message: "ok", Data: h.messages.ListSendDevices(),
+	})
+}
+
+// ListTemplates GET /client/v1/templates
+//
+// 只返回启用中的模板，且不带内部 ID——模板是服务端配置，客户端只需要能选。
+func (h *ClientAPIHandler) ListTemplates(c echo.Context) error {
+	list, err := h.templates.List(c.Request().Context())
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, apiResponse{
+			Success: false, Code: "INTERNAL_ERROR", Message: "查询模板失败",
+		})
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, t := range list {
+		if !t.Enabled {
+			continue
+		}
+		out = append(out, map[string]any{
+			"code":    t.Code,
+			"name":    t.Name,
+			"content": t.Content,
+			"params":  service.ExtractVars(t.Content),
+		})
+	}
+	return c.JSON(http.StatusOK, apiResponse{
+		Success: true, Code: "OK", Message: "ok", Data: out,
 	})
 }

@@ -34,6 +34,10 @@
 - 管理端接口（JWT）：`GET/POST /api/clients/register-codes`、`DELETE /api/clients/:id`、
   `POST /api/clients/:id/revoke`
 - 客户端接口：`POST /client/v1/register`（免认证，凭注册码）、`GET /client/v1/me`（验签）
+- 客户端发短信：`POST /client/v1/messages` + `GET /client/v1/devices` / `GET /client/v1/templates`
+  - 选卡：显式 `deviceId` > 唯一一张卡 > 唯一在线卡，多卡在线时不自动挑（挑错卡=扣错钱）
+  - 手机号限流与 `/openapi` 共用同一套计数（查 `api_send_logs`），换入口不能翻倍
+  - `api_send_logs` 新增 `client_device_id` 列，两条通道共用一张审计表
 - 签名协议文档：`docs/安卓客户端接入协议.md`
 
 ---
