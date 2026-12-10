@@ -55,21 +55,6 @@ App:
     # ⚠️ 既有的 App 如果填的是 8080，改成 false 会立刻连不上——先确认手机改过地址。
     # ExposeClientOnMainPort: false
 
-    # 独立端口的传输层。三项全空 = 纯 HTTP（旧行为）。
-    #
-    #   CertFile+KeyFile            → HTTPS
-    #   CertFile+KeyFile+ClientCAFile → mTLS（握手就要客户端证书）
-    #
-    # 配了 TLS 但证书读不出来时，该端口**不会启用**（不降级成明文）。
-    # 证书放 ./certs/ 并 bind mount 进容器即可：
-    #   volumes: - ./certs:/app/certs:ro
-    #
-    # 生成一套（自签 CA + 服务端证书 + 客户端 p12）的最短路径见
-    # docs/mtls-setup.md；客户端 p12 要打进 APK 的 app/src/main/assets/。
-    TLS:
-      CertFile: ""        # 例："./certs/server.crt"
-      KeyFile: ""         # 例："./certs/server.key"
-      ClientCAFile: ""    # 例："./certs/ca.pem"；留空 = 单向 TLS
   OIDC:
     Enabled: false
     Issuer: ""
