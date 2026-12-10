@@ -30,6 +30,23 @@ App:
     # （后台 /account 改密即时生效且重启不丢）。
     #   docker run --rm httpd:alpine htpasswd -nbBC 12 "" '你的密码' | tr -d ':\n'
     admin: "***REDACTED_HASH***"
+  # 安卓 App / 外部应用专用端口（可选）
+  #
+  # 留空 = 只有一个监听端口（server.addr），行为与旧版本完全一致。
+  # 填了之后会**另起一个 echo 实例**，只挂这些路由：
+  #   /client/v1/*   安卓 App（ECDSA 设备签名）
+  #   /openapi/*     服务端对服务端（AK/SK 签名）
+  #   /health
+  # 不挂 /api/*（管理接口）、不挂管理台静态资源 —— 隔离是这个端口存在的全部意义。
+  #
+  # 典型用法：主端口 8080 只在内网/管理台用，路由器只把 8081 映射到公网给手机。
+  #
+  # TrustedProxy：只有来自该 IP 的连接才允许读 X-Real-IP / X-Forwarded-For。
+  #   前面有反代（如 nginx 127.0.0.1）时填它；直接暴露在公网就留空，
+  #   否则任何人都能伪造来源 IP，让 IP 白名单和登录限流失效。
+  OpenAPI:
+    ListenAddr: ""        # 例："0.0.0.0:8081"；留空不启用
+    TrustedProxy: ""      # 例："127.0.0.1"
   OIDC:
     Enabled: false
     Issuer: ""
