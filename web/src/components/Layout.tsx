@@ -7,6 +7,7 @@ import {
     LogOut,
     Menu,
     MessageSquareText,
+    ScrollText,
     Send,
     Settings,
     Smartphone,
@@ -46,6 +47,7 @@ const mainNav = [
     { name: '开放接口', href: '/openapi', icon: Webhook },
     { name: '安卓设备', href: '/android', icon: TabletSmartphone },
     { name: '备份恢复', href: '/backup', icon: ArchiveRestore },
+    { name: '系统日志', href: '/logs', icon: ScrollText },
 ] as const;
 
 const accountNav = { name: '账号安全', href: '/account', icon: Settings } as const;

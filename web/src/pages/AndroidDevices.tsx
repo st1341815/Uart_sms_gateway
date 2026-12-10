@@ -26,7 +26,7 @@ import {
     type ClientDevice,
     type RegisterCode,
 } from '../api/clients';
-import { cn } from '@/lib/utils';
+import { cn, shortId } from '@/lib/utils';
 
 const inputClass =
     'h-9 w-full rounded-md border border-line bg-surface-2 px-3 text-sm text-fg outline-none placeholder:text-fg-3 focus:border-brand focus:bg-surface';
@@ -342,8 +342,21 @@ function DeviceRow({
                         Android {device.osVersion || '?'} · App {device.appVersion || '?'}
                     </span>
                 </div>
-                <div className="mt-1 break-all font-mono text-[11px] text-fg-2">
-                    {device.id}
+                {/* 设备标识只做「认得出是哪台」+ 可复制。完整 UUID 平铺会把这一行撑成两行，
+                    而且 dev_ 前缀容易被当成 AccessKey 之类的凭据——这里明确标一句「设备标识」。 */}
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    <button
+                        type="button"
+                        onClick={() => copy(device.id)}
+                        title={`设备标识，不是凭据。完整值：${device.id}（点击复制）`}
+                        className="group flex items-center gap-1 font-mono text-[11px] text-fg-2 transition-colors hover:text-brand"
+                    >
+                        {shortId(device.id)}
+                        <Copy className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-100"/>
+                    </button>
+                    <span className="rounded border border-line-soft px-1.5 py-px text-[10px] text-fg-3">
+                        设备标识
+                    </span>
                 </div>
                 <div className="mt-1 text-[11px] text-fg-3">
                     账号 {device.username || '—'}

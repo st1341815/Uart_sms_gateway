@@ -36,6 +36,8 @@ type Handlers struct {
 	Probe          *handler.ProbeHandler
 	Backup         *handler.BackupHandler
 	BackupSchedule *handler.BackupScheduleHandler
+	// Log 系统日志在线查看（只读，见 handler/log_handler.go 的注释）
+	Log *handler.LogHandler
 
 	// 安卓客户端接入（阶段 3）
 	ClientAdmin *handler.ClientAdminHandler
@@ -216,6 +218,11 @@ func setup(app *orz.App, configPath string) error {
 	clientAPIHandler := handler.NewClientAPIHandler(logger, clientDeviceService, clientMessageService,
 		conversationCursorService, eventHub, templateService, accountService)
 
+	// 系统日志查看：只读文件，路径来自 config.yaml 的 log.filename。
+	// 不做内存缓存——重启即丢的日志在最需要它的时候恰好没有。
+	logService := service.NewLogService(configPath, logger)
+	logHandler := handler.NewLogHandler(logger, logService)
+
 	handlers := &Handlers{
 		Auth:           authHandler,
 		Credential:     credentialHandler,
@@ -229,6 +236,7 @@ func setup(app *orz.App, configPath string) error {
 		Probe:          probeHandler,
 		Backup:         backupHandler,
 		BackupSchedule: backupScheduleHandler,
+		Log:            logHandler,
 		ClientAdmin:    clientAdminHandler,
 		ClientAPI:      clientAPIHandler,
 		ClientAuth:     middleware.ClientAuth(clientAuthService),
@@ -432,6 +440,10 @@ func setupApi(app *orz.App, handlers *Handlers, appConfig *config.AppConfig, log
 	api.DELETE("/openapi/templates/:id", handlers.OpenAPIAdmin.DeleteTemplate)
 
 	api.GET("/openapi/logs", handlers.OpenAPIAdmin.ListSendLogs)
+
+	// 系统日志在线查看（只读）：zap 落盘的文本日志，按级别/关键字过滤
+	api.GET("/logs", handlers.Log.List)
+	api.GET("/logs/download", handlers.Log.Download)
 
 	// Version
 	api.GET("/version", func(c echo.Context) error {

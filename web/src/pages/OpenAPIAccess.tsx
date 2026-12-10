@@ -32,7 +32,7 @@ import {
     type APIKey,
 } from '../api/openapi';
 import {getDevicesList} from '../api/serial';
-import {cn} from '@/lib/utils';
+import {cn, shortId} from '@/lib/utils';
 
 function copy(text: string) {
     navigator.clipboard?.writeText(text).then(
@@ -344,8 +344,20 @@ export default function OpenAPIAccess() {
                                                 {k.enabled ? '启用' : '停用'}
                                             </span>
                                         </div>
-                                        <div className="mt-1 break-all font-mono text-xs text-fg-2">
-                                            {k.accessKey} · {k.secretHint}
+                                        {/* AccessKey 完整串 35 字符，列表里平铺会折行；
+                                            短显示 + 点击复制，全量放 title。Secret 从不回显（后端 json:"-"），
+                                            这里只有 secretHint 的尾号。 */}
+                                        <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-xs text-fg-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => copy(k.accessKey)}
+                                                title={`AccessKey（点击复制完整值）${k.accessKey}`}
+                                                className="group flex items-center gap-1 transition-colors hover:text-brand"
+                                            >
+                                                {shortId(k.accessKey)}
+                                                <Copy className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-100"/>
+                                            </button>
+                                            <span className="text-fg-3">· {k.secretHint}</span>
                                         </div>
                                         <div className="mt-1 text-[11px] text-fg-3">
                                             设备 {k.deviceId} · {k.rateLimitPerMinute} 次/分

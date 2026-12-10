@@ -13,6 +13,7 @@ import ChangePassword from './pages/ChangePassword';
 import OpenAPIAccess from './pages/OpenAPIAccess';
 import BackupRestore from './pages/BackupRestore';
 import AndroidDevices from './pages/AndroidDevices';
+import Logs from './pages/Logs';
 import {Toaster} from "@/components/ui/sonner.tsx";
 
 function App() {
@@ -42,6 +43,7 @@ function App() {
                         <Route path="openapi" element={<OpenAPIAccess/>}/>
                         <Route path="android" element={<AndroidDevices/>}/>
                         <Route path="backup" element={<BackupRestore/>}/>
+                        <Route path="logs" element={<Logs/>}/>
                     </Route>
                 </Routes>
             </BrowserRouter>
