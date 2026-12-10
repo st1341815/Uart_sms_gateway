@@ -10,6 +10,7 @@ import {
     Send,
     Settings,
     Smartphone,
+    TabletSmartphone,
     Webhook,
     Bell,
     X,
@@ -43,6 +44,7 @@ const mainNav = [
     { name: '通知渠道', href: '/notifications', icon: Bell },
     { name: '计划任务', href: '/scheduled-tasks', icon: Clock3 },
     { name: '开放接口', href: '/openapi', icon: Webhook },
+    { name: '安卓设备', href: '/android', icon: TabletSmartphone },
     { name: '备份恢复', href: '/backup', icon: ArchiveRestore },
 ] as const;
 

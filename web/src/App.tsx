@@ -12,6 +12,7 @@ import ScheduledTasksConfig from './pages/ScheduledTasksConfig';
 import ChangePassword from './pages/ChangePassword';
 import OpenAPIAccess from './pages/OpenAPIAccess';
 import BackupRestore from './pages/BackupRestore';
+import AndroidDevices from './pages/AndroidDevices';
 import {Toaster} from "@/components/ui/sonner.tsx";
 
 function App() {
@@ -39,6 +40,7 @@ function App() {
                         <Route path="scheduled-tasks" element={<ScheduledTasksConfig/>}/>
                         <Route path="account" element={<ChangePassword/>}/>
                         <Route path="openapi" element={<OpenAPIAccess/>}/>
+                        <Route path="android" element={<AndroidDevices/>}/>
                         <Route path="backup" element={<BackupRestore/>}/>
                     </Route>
                 </Routes>
