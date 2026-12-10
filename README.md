@@ -152,6 +152,29 @@ Signature    = HMAC-SHA256(SecretKey, StringToSign)   // hex 小写
 
 ---
 
+## 安卓客户端（手机端收发短信）
+
+服务端负责「把短信收下来、发出去」，手机端负责「人在外面也能看、能回」。
+
+**下载**：到 [Releases](https://github.com/st1341815/Uart_sms_gateway/releases/latest) 下
+`uartsms-client-<版本>-debug.apk`，直接安装（需允许未知来源）。当前版本 `1.1.0`
+（`com.uartsms.app`，versionCode 6，minSdk 26）。
+
+**服务端版本要求**：客户端走 `/client/v1/*`（设备签名接口），服务端必须 **≥ 1.7.0**。
+更早的正式版没有这批路由，App 会拿到 HTML 而不是 JSON。
+
+**注册流程**（设备密钥只存在手机里，服务端只存公钥——库被拖走也冒充不了任何一台手机）：
+
+1. 管理台 → 「安卓设备」→ 生成注册码（一次性，5 分钟有效，页面上默认打码显示，点「显示」才看明文）
+2. App 里输入这串码 → 手机生成 ECDSA P-256 密钥对，私钥进 Android Keystore
+3. 之后每次请求都用私钥签名，服务端验签；注册码用完即废，不影响已注册设备
+
+**关于签名**：APK 是 **debug 签名**。这是刻意的——自签 keystore 一旦哪天更换，设备指纹就变，
+所有手机要重新注册。真要长期分发再上正式签名，那时接受一次迁移成本。
+
+> 客户端源码不在本仓库（`generated/uartsms-android-client`，Kotlin + Compose）。
+> 这里只挂编译好的 APK；需要源码归档可以另开仓库。
+
 ## 快速开始
 
 ### 1. 准备配置
