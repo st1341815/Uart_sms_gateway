@@ -168,3 +168,60 @@ App:
 TLS 握手都完不成。挡不住能反编译 APK 的人：p12 和口令都在包里，挖出来就能模拟。
 要做到「只认我这份二进制」，需要 Play Integrity（硬件背书的完整性证明），
 国内设备没有 GMS，这条路走不通。当前这层就是上限。
+
+---
+
+## 7. 已落地实例（s21，2026-12-10）
+
+不是计划，是已经跑起来的状态，回滚/续期时照这个核。
+
+| 项 | 值 |
+|---|---|
+| 主机 | `192.168.11.21`（s21），部署目录 `/home/unit3/sms-multi` |
+| 镜像 | `smstext-multi-device:1.9.0`，`network_mode: host` |
+| 证书目录 | `/home/unit3/sms-multi/certs/`（`ca.pem` `server.crt` `server.key`，root:root，key 600） |
+| 挂载 | compose 里 `./certs:/app/certs:ro` |
+| config | `App.OpenAPI.TLS.{CertFile,KeyFile,ClientCAFile}` 指向 `./certs/*` |
+| server.crt SAN | `IP:192.168.11.21, DNS:1.2ii.cn`，有效期至 **2029-03-14** |
+| CA | `CN=uartsms-ca`，SHA256 `9E:1A:64:A9:C4:E8:23:E1:...:2D:5E:54`，至 **2036-12-07** |
+| 启用方式 | `python3 enable_mtls.py --dir .` → `docker compose up -d`（幂等，带 `*.bak-pre-mtls-*` 备份） |
+
+启动日志的判定行：
+
+```
+INFO internal/openapi_server.go:94 开放接口独立端口已启动
+     {"addr":"0.0.0.0:8081","scheme":"https","mtls":true,"trusted_proxy":""}
+```
+
+验收实测（从局域网另一台机器）：
+
+| 请求 | 结果 |
+|---|---|
+| `https://192.168.11.21:8081/health` 无客户端证书 | `000`（exit 56，握手 reset） |
+| `http://192.168.11.21:8081/health` 明文 | `400`（`client sent an HTTP request to an HTTPS server`） |
+| 带 `client.p12` 的证书 + `--cacert ca.pem` | `200` `{"status":"ok"}` |
+| `http://192.168.11.21:8080/health` 主端口 | `200`（不受影响） |
+| `http://192.168.11.21:8080/client/v1/devices` | `401`（`ExposeClientOnMainPort` 仍为默认 true，主端口未摘客户端接口） |
+
+### ⚠️ 这套 CA 的私钥已经丢了
+
+`s21` 上只有 `ca.pem`（证书），`ca.key` 在打包 APK 后被删掉了。后果：
+
+- 不能签新的客户端证书，也不能续 `server.crt`（2029-03-14 到期）
+- 已打进 APK 的 `client.p12` 仍能用，因为验证只需要 `ca.pem`
+- **到期或需要换证书时只有一条路**：重新生成整套 CA → 重打 APK → 所有手机换包
+
+所以下次动这套证书时，第一件事是把 `ca.key` 备份到离线位置（不进仓库、不进 APK）。
+如果不想承担「到期重发」的代价，可以趁手机数量还少现在重做一套并备份 `ca.key`——
+代价是所有已装的 mtls APK 作废。
+
+### 回滚
+
+```bash
+ssh s21 'cd /home/unit3/sms-multi
+  cp config.yaml.bak-pre-mtls-20261210-073337 config.yaml
+  cp docker-compose.yml.bak-pre-mtls-20261210-073337 docker-compose.yml
+  docker compose up -d'
+```
+
+回滚后 8081 变回明文 HTTP，同一个 `mtls` APK 连不上（要换回普通包，或把地址改成 `http://`）。

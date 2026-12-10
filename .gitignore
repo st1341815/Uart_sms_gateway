@@ -34,3 +34,9 @@ config.yaml
 # 注意：node_modules 仍然忽略，不要提交。
 .release-bin/
 dist-release/
+
+# 证书（2026-12-10）：私钥绝不入库
+certs/
+*.p12
+*.key
+*.pem
