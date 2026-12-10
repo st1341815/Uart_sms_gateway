@@ -179,6 +179,20 @@ if [ "$DO_PUBLISH" = 1 ] && [ "$DRY_RUN" = 0 ]; then
     ok "GITHUB_TOKEN 已提供（${#GITHUB_TOKEN} 字符）"
 fi
 
+# 预检：compose 必须把 /dev/serial 挂进容器。
+#
+# 2026-12-10 事故：手工 `docker run` 重建容器，漏了 compose 里的
+# `/dev/serial:/dev/serial:ro` 与 devices，结果镜像对、/health 200、
+# 但三张卡全部报「串口在宿主机上不存在」。症状是「服务是活的，功能是死的」，
+# 光看健康检查永远发现不了。所以这条必须在上线前挡住。
+if [ "$DO_DEPLOY" = 1 ]; then
+    if remote "grep -q '/dev/serial:/dev/serial' '$REMOTE_DIR/docker-compose.yml'"; then
+        ok "compose 已挂载 /dev/serial"
+    else
+        die "远程 compose 缺少 '/dev/serial:/dev/serial:ro' 挂载 —— 上线后所有 by-path 串口都会失效。请先补 docker-compose.yml 的 volumes"
+    fi
+fi
+
 # ---------- 1. 前端 ----------
 step "构建前端"
 if [ "$DO_BUILD" = 0 ]; then
@@ -337,6 +351,46 @@ EOF
         *":$VERSION") ok "运行中镜像确认：$REAL_IMAGE" ;;
         *) die "运行中镜像与目标版本不符：$REAL_IMAGE" ;;
     esac
+
+    # 串口自检：/health 只证进程活着，证不了串口能用。
+    # 逐个拿 config.yaml 里的 Port 去容器里试穿，这是唯一能证明「卡真的在线」的检查。
+    if remote bash -s <<RSEOF
+set -e
+C='$CONTAINER'
+D='$REMOTE_DIR'
+if ! docker exec "\$C" test -d /dev/serial/by-path; then
+    echo "  ✗ 容器内读不到 /dev/serial/by-path（compose 缺 /dev/serial 挂载）"
+    exit 1
+fi
+PORTS=\$(cd "\$D" && python3 -c "
+import yaml
+c = yaml.safe_load(open('config.yaml', encoding='utf-8'))
+for d in (c.get('App', {}).get('Serial', {}).get('Devices', []) or []):
+    print(d.get('Port') or '')
+" 2>/dev/null)
+if [ -z "\$PORTS" ]; then
+    echo "  ! config.yaml 里没有解析出任何 Devices[].Port，跳过逐个校验"
+    exit 0
+fi
+MISS=0
+for p in \$PORTS; do
+    [ -n "\$p" ] || continue
+    if docker exec "\$C" test -e "\$p"; then
+        echo "  ✓ \$p"
+    else
+        echo "  ✗ \$p（容器内不存在）"
+        MISS=\$((MISS + 1))
+    fi
+done
+[ "\$MISS" -eq 0 ] || { echo "  ✗ \$MISS 个串口在容器内不可访问"; exit 1; }
+echo "  ✓ 配置中的串口在容器内全部可访问"
+RSEOF
+    then
+        ok "串口自检通过"
+    else
+        warn "串口自检未通过 —— 服务是活的但功能是死的，别当发版成功"
+        die "串口在容器内不可用（检查 docker-compose.yml 的 /dev/serial 挂载与 devices 列表，然后 docker compose up -d --force-recreate）"
+    fi
 fi
 
 # ---------- 6. tag ----------
