@@ -863,6 +863,13 @@ UI 全面重构：从「模板化白底后台」换成方案 A「NOC 驾驶舱�
   `~/.docker/buildx` 不持久需重建时，只删容器、保留 `*_state` 卷，
   使 buildkit 缓存跨版本复用（此前每版 `rm` + `create` 全丢缓存）。
 - `docs` `docs/gitea-release.md`、`README.md` 同步镜像架构口径与踩坑记录。
+- `build` **发版脚本增加串口硬校验**（2026-12-10 事故驱动）：`scripts/release.sh`
+  预检要求远端 `docker-compose.yml` 含 `/dev/serial:/dev/serial:ro`，缺了直接 `die`；
+  部署后把 `config.yaml` 里每个 `Devices[].Port` 拿进容器 `test -e` 逐个穿一遍，
+  有一个不可访问就判发版失败。
+  起因：1.11.1 升级时手工 `docker run` 重建容器漏了挂载与 `devices`，
+  镜像对、`/health` 返回 200，但三张卡全部报「串口在宿主机上不存在」——
+  服务是活的，功能是死的。**有 compose 就永远 `docker compose up -d`，别手搓 `docker run`。**
 
 ---
 
