@@ -147,7 +147,7 @@ func TestClientRegister_CodeErrors(t *testing.T) {
 			Code: "rc_deadbeefdeadbeefdeadbeef", Fingerprint: fixedFingerprint("b"),
 			PublicKey: pubPEM, ClientIP: "10.0.0.1",
 		})
-		assertAPICode(t, err, "CODE_NOT_FOUND")
+		assertAPICode(t, err, "CODE_INVALID")
 	})
 
 	t.Run("过期的码", func(t *testing.T) {
@@ -166,7 +166,7 @@ func TestClientRegister_CodeErrors(t *testing.T) {
 			Code: rc.Code, Fingerprint: fixedFingerprint("c"),
 			PublicKey: pubPEM, ClientIP: "10.0.0.2",
 		})
-		assertAPICode(t, err, "CODE_EXPIRED")
+		assertAPICode(t, err, "CODE_INVALID")
 	})
 
 	t.Run("重复使用同一张码", func(t *testing.T) {
@@ -185,7 +185,7 @@ func TestClientRegister_CodeErrors(t *testing.T) {
 		// 换一台「手机」用同一张码
 		req.Fingerprint = fixedFingerprint("e")
 		_, err = svc.Register(ctx, req)
-		assertAPICode(t, err, "CODE_USED")
+		assertAPICode(t, err, "CODE_INVALID")
 	})
 }
 
@@ -301,7 +301,7 @@ func TestClientRegister_RateLimited(t *testing.T) {
 		Code: "rc_000000000000000000000000", Fingerprint: fixedFingerprint("j"),
 		PublicKey: pubPEM, ClientIP: "203.0.113.10",
 	})
-	assertAPICode(t, err, "CODE_NOT_FOUND")
+	assertAPICode(t, err, "CODE_INVALID")
 }
 
 func TestClientDevice_RevokeAndDelete(t *testing.T) {
@@ -370,5 +370,66 @@ func TestRegisterCode_GenerateAndRevoke(t *testing.T) {
 
 	if _, err := codes.Generate(ctx, "  ", ""); err == nil {
 		t.Fatal("账号为空时应拒绝生成")
+	}
+}
+
+// TestClientRegister_CodeErrorsIndistinguishable 锁住「注册码失败对外不可区分」。
+//
+// 三种真实原因（不存在 / 已用 / 过期）必须返回完全相同的 code 和 message，
+// 否则就是给攻击者一个判别器：能测出某个码是否存在过。
+// 这条约束很容易在后续维护中被「为了提示友好」改回去，所以用测试钉住。
+func TestClientRegister_CodeErrorsIndistinguishable(t *testing.T) {
+	ctx := context.Background()
+
+	collect := func(t *testing.T, svc *ClientDeviceService, code, fpIP string, pubPEM string) *APIError {
+		t.Helper()
+		_, err := svc.Register(ctx, RegisterRequest{
+			Code: code, Fingerprint: fixedFingerprint(fpIP),
+			PublicKey: pubPEM, ClientIP: "10.1.0." + fpIP,
+		})
+		if err == nil {
+			t.Fatalf("期望失败，实际成功")
+		}
+		return AsAPIError(err)
+	}
+
+	// 1) 不存在
+	svc1, _, _, pub1 := newTestClientStack(t)
+	notFound := collect(t, svc1, "rc_deadbeefdeadbeefdeadbeef", "1", pub1)
+
+	// 2) 过期
+	svc2, codes2, _, pub2 := newTestClientStack(t)
+	rcExp, err := codes2.Generate(ctx, "alice", "")
+	if err != nil {
+		t.Fatalf("生成失败: %v", err)
+	}
+	if err := svc2.db.WithContext(ctx).Model(&models.RegisterCode{}).
+		Where("code = ?", rcExp.Code).
+		Update("expires_at", time.Now().Add(-time.Minute).UnixMilli()).Error; err != nil {
+		t.Fatalf("改过期时间失败: %v", err)
+	}
+	expired := collect(t, svc2, rcExp.Code, "2", pub2)
+
+	// 3) 已使用
+	svc3, codes3, _, pub3 := newTestClientStack(t)
+	rcUsed, err := codes3.Generate(ctx, "alice", "")
+	if err != nil {
+		t.Fatalf("生成失败: %v", err)
+	}
+	if _, err := svc3.Register(ctx, RegisterRequest{
+		Code: rcUsed.Code, Fingerprint: fixedFingerprint("3"), PublicKey: pub3, ClientIP: "10.1.0.3",
+	}); err != nil {
+		t.Fatalf("首次注册失败: %v", err)
+	}
+	used := collect(t, svc3, rcUsed.Code, "4", pub3)
+
+	for name, e := range map[string]*APIError{"过期": expired, "已用": used} {
+		if e.Code != notFound.Code || e.Message != notFound.Message {
+			t.Fatalf("%s 的对外错误与「不存在」不同：got (%s, %q) want (%s, %q)",
+				name, e.Code, e.Message, notFound.Code, notFound.Message)
+		}
+		if e.HTTPStatus != notFound.HTTPStatus {
+			t.Fatalf("%s 的 HTTP 状态码不同：got %d want %d", name, e.HTTPStatus, notFound.HTTPStatus)
+		}
 	}
 }

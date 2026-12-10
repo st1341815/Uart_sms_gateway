@@ -511,9 +511,16 @@ func setupApi(app *orz.App, handlers *Handlers, appConfig *config.AppConfig, log
 	api.DELETE("/clients/register-codes/:code", handlers.ClientAdmin.RevokeRegisterCode)
 
 	// 安卓客户端接口（ECDSA 验签）。
-	// 主端口也挂一份，纯粹为了在内网用 curl/浏览器直连调试；
-	// 手机走公网时应该连 App.OpenAPI 独立端口（那里有独立的 IPExtractor 信任边界）。
-	registerClientRoutes(e.Group("/client/v1"), handlers, handlers.ClientUserAuth)
+	//
+	// 默认在主端口也挂一份（历史行为：内网 curl/浏览器直连调试方便）。
+	// 但主端口同时有管理台 SPA 和 /api/* 的 JWT 管理接口，两套权限共用一个入口，
+	// 独立端口的隔离就只剩「只映射那个端口」这一层网络管控。
+	// 想让隔离在应用层也成立，把 App.OpenAPI.ExposeClientOnMainPort 设成 false。
+	if appConfig.OpenAPI.ExposeClientOnMainPort == nil || *appConfig.OpenAPI.ExposeClientOnMainPort {
+		registerClientRoutes(e.Group("/client/v1"), handlers, handlers.ClientUserAuth)
+	} else {
+		logger.Info("主端口未挂载 /client/v1（ExposeClientOnMainPort=false）——客户端只能走独立端口")
+	}
 
 	// 健康检查接口（无需认证）
 	e.GET("/health", func(c echo.Context) error {

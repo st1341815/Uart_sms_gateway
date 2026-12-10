@@ -112,14 +112,26 @@ func (s *ClientDeviceService) Register(ctx context.Context, req RegisterRequest)
 		if err != nil {
 			return err
 		}
+		// 注册码的三种失败（不存在 / 已用 / 过期）对外一律同一句「无效或已过期」。
+		//
+		// 分三种错误码等于给了攻击者一个判别器：能区分「这个码存在过」和
+		// 「这个码从来不存在」，把爆破空间从「穷举码」压缩成「验证码 + 试错」。
+		// 码本身熵够高、又有单 IP 限流，实际风险不高，但没有任何理由留这个口子。
+		// 排查需求由日志承接：下面这把真实原因写进 warn 日志，运维照样看得见。
 		if rc == nil {
-			return NewAPIError(http.StatusForbidden, "CODE_NOT_FOUND", "注册码无效")
+			s.logger.Warn("注册失败：注册码不存在",
+				zap.String("ip", req.ClientIP), zap.String("code_prefix", maskCode(code)))
+			return codeInvalidErr()
 		}
 		switch rc.Status(now.UnixMilli()) {
 		case models.RegisterCodeStatusUsed:
-			return NewAPIError(http.StatusForbidden, "CODE_USED", "注册码已被使用")
+			s.logger.Warn("注册失败：注册码已被使用",
+				zap.String("ip", req.ClientIP), zap.String("code_prefix", maskCode(code)))
+			return codeInvalidErr()
 		case models.RegisterCodeStatusExpired:
-			return NewAPIError(http.StatusForbidden, "CODE_EXPIRED", "注册码已过期，请重新生成")
+			s.logger.Warn("注册失败：注册码已过期",
+				zap.String("ip", req.ClientIP), zap.String("code_prefix", maskCode(code)))
+			return codeInvalidErr()
 		}
 
 		existing, err := devices.FindByFingerprint(ctx, fingerprint)
@@ -138,7 +150,10 @@ func (s *ClientDeviceService) Register(ctx context.Context, req RegisterRequest)
 			return err
 		}
 		if !ok {
-			return NewAPIError(http.StatusForbidden, "CODE_EXPIRED", "注册码已被使用或已过期")
+			s.logger.Warn("注册失败：占码时已被抢走（并发）",
+				zap.String("ip", req.ClientIP), zap.String("code_prefix", maskCode(code)),
+				zap.String("device_id", deviceID))
+			return codeInvalidErr()
 		}
 
 		dev := &models.ClientDevice{
@@ -307,4 +322,23 @@ func (c *ipAttemptCounter) Allow(key string) bool {
 	}
 	e.count++
 	return true
+}
+
+// codeInvalidErr 注册码类失败的唯一对外错误。
+//
+// 「不存在 / 已用 / 过期」三种真实原因只落在日志里，响应体一律同一句：
+// 对外暴露差异等于给对方一个判别器，能区分「码存在过」和「码从不存在」。
+func codeInvalidErr() *APIError {
+	return NewAPIError(http.StatusForbidden, "CODE_INVALID", "注册码无效或已过期")
+}
+
+// maskCode 日志脱敏：只保留前 8 位，够定位是哪一批发的码。
+//
+// 能走到这里的码都已经被判为「无效 / 已用 / 过期」，留着完整值没有收益；
+// 但万一某天日志逻辑被复用到成功分支，截断能兜住一次真实的码泄露。
+func maskCode(code string) string {
+	if len(code) <= 8 {
+		return code
+	}
+	return code[:8] + "…"
 }

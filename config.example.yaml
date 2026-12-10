@@ -47,6 +47,29 @@ App:
   OpenAPI:
     ListenAddr: ""        # 例："0.0.0.0:8081"；留空不启用
     TrustedProxy: ""      # 例："127.0.0.1"
+
+    # 主端口（server.addr）是否也挂 /client/v1。不写 = true，保持旧行为。
+    #
+    # 设 false 后，客户端只能走上面的独立端口：主端口上只剩管理台和 /api，
+    # 隔离在应用层也成立，而不是只靠「路由器没映射 8080」这一层。
+    # ⚠️ 既有的 App 如果填的是 8080，改成 false 会立刻连不上——先确认手机改过地址。
+    # ExposeClientOnMainPort: false
+
+    # 独立端口的传输层。三项全空 = 纯 HTTP（旧行为）。
+    #
+    #   CertFile+KeyFile            → HTTPS
+    #   CertFile+KeyFile+ClientCAFile → mTLS（握手就要客户端证书）
+    #
+    # 配了 TLS 但证书读不出来时，该端口**不会启用**（不降级成明文）。
+    # 证书放 ./certs/ 并 bind mount 进容器即可：
+    #   volumes: - ./certs:/app/certs:ro
+    #
+    # 生成一套（自签 CA + 服务端证书 + 客户端 p12）的最短路径见
+    # docs/mtls-setup.md；客户端 p12 要打进 APK 的 app/src/main/assets/。
+    TLS:
+      CertFile: ""        # 例："./certs/server.crt"
+      KeyFile: ""         # 例："./certs/server.key"
+      ClientCAFile: ""    # 例："./certs/ca.pem"；留空 = 单向 TLS
   OIDC:
     Enabled: false
     Issuer: ""
