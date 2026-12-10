@@ -690,7 +690,7 @@ func (s *SelfCheckService) nodeInContainer(node string) bool {
 
 // parseByPathName 从 by-path 名字解析物理端口与接口号。
 //
-// 典型名字：pci-0000:07:1b.0-usb-0:1:1.6
+// 典型名字：pci-0000:00:14.0-usb-0:1:1.6
 //
 //	→ usbPort = "usb-0:1"（同一物理口 = 同一模组）
 //	→ ifKey   = "1.6"    （第 1 个配置的第 6 号接口）

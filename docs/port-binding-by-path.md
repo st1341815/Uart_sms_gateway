@@ -18,14 +18,14 @@
 
 ### 1) 使用 `/dev/serial/by-path/...` 绑定设备
 
-`/dev/serial/by-path` 以 **物理 USB 拓扑路径** 标识设备（例如 `pci-...-usb-0:3:1.6`），只要不换插 USB 口，该路径基本稳定。
+`/dev/serial/by-path` 以 **物理 USB 拓扑路径** 标识设备（例如 `pci-...-usb-0:1.3:1.0`），只要不换插 USB 口，该路径基本稳定。
 
 将 `config.yaml` 中各设备的 `Port` 从 `/dev/ttyACM*` 改为 `/dev/serial/by-path/...`。
 
 本环境映射关系（号码已脱敏）：
 
-- **卡1 / sms1**（境内卡）→ `/dev/serial/by-path/pci-0000:07:1b.0-usb-0:2:1.6`
-- **卡2 / sms2**（境外漫游卡）→ `/dev/serial/by-path/pci-0000:07:1b.0-usb-0:3:1.6`
+- **卡1 / sms1**（境内卡）→ `/dev/serial/by-path/pci-0000:00:14.0-usb-0:1.2:1.0`
+- **卡2 / sms2**（境外漫游卡）→ `/dev/serial/by-path/pci-0000:00:14.0-usb-0:1.3:1.0`
 
 > 历史说明：曾有一张第三张卡（sms3，`usb-0:1:1.6`），**已撤下不再使用**。
 > 当前只保留上述 2 张卡，设备 ID 顺序为 sms1、sms2。

@@ -285,7 +285,7 @@ export default function OpenAPIAccess() {
                                     <Input
                                         value={keyForm.allowedIps}
                                         onChange={(e) => setKeyForm({...keyForm, allowedIps: e.target.value})}
-                                        placeholder="192.168.11.0/24, 1.2.3.4（留空不限制）"
+                                        placeholder="192.168.1.0/24, 1.2.3.4（留空不限制）"
                                         className={inputClass}
                                     />
                                 </div>

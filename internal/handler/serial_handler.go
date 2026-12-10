@@ -131,7 +131,7 @@ type RenameDeviceRequest struct {
 	Name string `json:"name"`
 }
 
-// RenameDevice 修改设备显示名称（SIM 卡别名，如「联通3113」）
+// RenameDevice 修改设备显示名称（SIM 卡别名，如「联通 A 卡」）
 //
 // PUT /api/devices/:id/name
 //

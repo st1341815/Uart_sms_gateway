@@ -161,7 +161,7 @@ ok "工作区干净（HEAD $(git rev-parse --short HEAD)）"
 # 健康检查地址必须用**能解析**的主机名。
 # REMOTE_HOST 通常是 ssh 别名（s21），curl 解析不了它，于是 20 次轮询全部落空，
 # 一次成功的部署被误判成失败、白白回滚 —— 2026-11-06 真实踩过。
-# ssh -G 能把别名还原成真实地址（s21 → 192.168.11.21）。
+# ssh -G 能把别名还原成真实地址（s21 → 192.168.1.21）。
 if [ -z "$HEALTH_URL" ]; then
     if [ -n "$SSH_CONFIG" ]; then
         _HOST_ADDR=$(ssh -F "$SSH_CONFIG" -G "$REMOTE_HOST" 2>/dev/null | awk '$1=="hostname"{print $2; exit}' || true)

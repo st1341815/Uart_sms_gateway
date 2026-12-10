@@ -580,7 +580,7 @@ export default function SerialControl() {
                 </Card>
             </div>
 
-            {/* 修改卡名称（SIM 卡别名，如「联通3113」） */}
+            {/* 修改卡名称（SIM 卡别名，如「联通 A 卡」） */}
             <Dialog
                 open={renameTarget !== null}
                 onOpenChange={(open) => {
@@ -606,7 +606,7 @@ export default function SerialControl() {
                                 id="rename-device-name"
                                 value={renameValue}
                                 onChange={(event) => setRenameValue(event.target.value)}
-                                placeholder="例如：联通3113"
+                                placeholder="例如：联通 A 卡"
                                 maxLength={32}
                                 autoFocus
                                 className="bg-surface-2 focus:bg-surface"

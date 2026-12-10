@@ -28,7 +28,7 @@
 
 ## 部署
 
-已部署至 192.168.11.21，容器 `sms-multi`（`smstext-multi-device:1.2.5`，healthy）。
+已部署至 192.168.1.21，容器 `sms-multi`（`smstext-multi-device:1.2.5`，healthy）。
 
 ## 完整记录
 
