@@ -22,8 +22,16 @@ const (
 	PhoneDailyLimit = 10
 )
 
-// 中国大陆手机号（宽松校验：11 位、1 开头）
-var phoneRe = regexp.MustCompile(`^1[3-9]\d{9}$`)
+// recipientRe 收件号码校验——只挡明显不像号码的输入，不假定「收件人一定是手机」。
+//
+// 2026-12-10 从 `^1[3-9]\d{9}$`（11 位大陆手机）放宽到 5-25 位数字 + 可选国际前缀。
+// 原因：真实对接的收件方大量不是手机——企业短信通道（106 长号）、运营商服务号
+// （95588 / 10086 这类 5 位短号）、固话、境外号码（E.164 最长 15 位）都出现过。
+// 把「手机号」当硬约束等于让调用方在业务侧先把号码加工一遍，出错的机会只会更多。
+//
+// 仍然保留边界：非空、只含数字（可带前导 +）、长度 5-25。
+// 真正能不能发出去由运营商和模块决定，网关不该替它猜。
+var recipientRe = regexp.MustCompile(`^\+?\d{5,25}$`)
 
 // OpenAPIService 对外开放短信接口的核心逻辑
 type OpenAPIService struct {
@@ -67,15 +75,15 @@ type SendResult struct {
 
 // Send 执行发送：校验 → 限流 → 渲染模板 → 提交串口 → 落库
 func (s *OpenAPIService) Send(ctx context.Context, key *models.APIKey, req SendRequest, clientIP string) (*SendResult, error) {
-	// 1. 手机号校验
+	// 1. 收件号码校验（不限定手机号，见 recipientRe 的注释）
 	phone := normalizePhone(req.Phone)
 	if phone == "" {
-		s.logRejected(ctx, key, req, clientIP, "手机号不能为空")
-		return nil, NewAPIError(400, "INVALID_PHONE", "手机号不能为空")
+		s.logRejected(ctx, key, req, clientIP, "收件号码不能为空")
+		return nil, NewAPIError(400, "INVALID_PHONE", "收件号码不能为空")
 	}
-	if !phoneRe.MatchString(phone) {
-		s.logRejected(ctx, key, req, clientIP, "手机号格式非法")
-		return nil, NewAPIError(400, "INVALID_PHONE", "手机号格式非法（需为 11 位中国大陆手机号）")
+	if !recipientRe.MatchString(phone) {
+		s.logRejected(ctx, key, req, clientIP, "收件号码格式非法")
+		return nil, NewAPIError(400, "INVALID_PHONE", "收件号码格式非法（5-25 位数字，可带 + 国际前缀）")
 	}
 
 	// 2. 设备校验（Key 绑定的设备）
@@ -276,24 +284,49 @@ func (s *OpenAPIService) logRejected(ctx context.Context, key *models.APIKey, re
 
 // ---- 辅助 ----
 
+// normalizePhone 清洗号码：去掉分隔符，再把「明显是大陆手机的国际写法」归一成本地 11 位。
+//
+// ⚠️ 只为兼容历史行为而剥离 +86，且**必须同时满足**「剥完正好是 11 位 1[3-9] 开头」。
+// 早先的实现无条件 TrimPrefix("+86") 并额外按 `len==13 && 前缀86` 剥两位，
+// 会把 `8612345678901` 这类恰好以 86 开头的 13 位平台号误剥成 `12345678901`——
+// 号码一错，短信就发给别人了。剥离条件是收紧过的。
 func normalizePhone(p string) string {
 	p = strings.TrimSpace(p)
 	p = strings.ReplaceAll(p, " ", "")
 	p = strings.ReplaceAll(p, "-", "")
-	// +86 / 86 前缀归一
-	p = strings.TrimPrefix(p, "+86")
-	if len(p) == 13 && strings.HasPrefix(p, "86") {
-		p = p[2:]
+	p = strings.ReplaceAll(p, "(", "")
+	p = strings.ReplaceAll(p, ")", "")
+
+	for _, prefix := range []string{"+86", "0086", "86"} {
+		if rest, ok := strings.CutPrefix(p, prefix); ok {
+			if len(rest) == 11 && rest[0] == '1' && rest[1] >= '3' && rest[1] <= '9' {
+				return rest
+			}
+			break
+		}
 	}
 	return p
 }
 
-// maskPhone 日志脱敏：138****8000
+// maskPhone 日志脱敏。
+//
+// 11 位大陆手机保留「前三后四」（138****8000），这是排查时能认出是谁的最短长度。
+// 收件号码不再限定手机后，长号（106 通道）和境外号也要打码——早先的
+// `len != 11 就原样返回` 会把这类号码明文写进日志和发送记录列表。
 func maskPhone(p string) string {
-	if len(p) != 11 {
-		return p
+	n := len(p)
+	switch {
+	case n <= 4:
+		return p // 短号打码等于没打，保持可读
+	case n <= 7:
+		return p[:1] + "***" + p[n-1:]
+	case n == 11:
+		return p[:3] + "****" + p[7:]
+	case n <= 9:
+		return p[:2] + "****" + p[n-2:]
+	default:
+		return p[:4] + "****" + p[n-4:]
 	}
-	return p[:3] + "****" + p[7:]
 }
 
 // maskContent 内容脱敏：只保留长度信息，避免验证码进日志

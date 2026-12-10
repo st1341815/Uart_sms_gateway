@@ -186,15 +186,15 @@ func (s *ClientMessageService) Send(
 	req ClientSendRequest,
 	clientIP string,
 ) (*ClientSendResult, error) {
-	// 1. 手机号
+	// 1. 收件号码（不限定手机号：SP 长号 / 运营商服务号 / 固话 / 境外号都要能发）
 	phone := normalizePhone(req.Phone)
 	if phone == "" {
 		return nil, s.reject(ctx, dev, req, clientIP,
-			NewAPIError(400, "INVALID_PHONE", "手机号不能为空"))
+			NewAPIError(400, "INVALID_PHONE", "收件号码不能为空"))
 	}
-	if !phoneRe.MatchString(phone) {
+	if !recipientRe.MatchString(phone) {
 		return nil, s.reject(ctx, dev, req, clientIP,
-			NewAPIError(400, "INVALID_PHONE", "手机号格式非法（需为 11 位中国大陆手机号）"))
+			NewAPIError(400, "INVALID_PHONE", "收件号码格式非法（5-25 位数字，可带 + 国际前缀）"))
 	}
 
 	// 2. 内容（模板优先，与 /openapi 保持一致）

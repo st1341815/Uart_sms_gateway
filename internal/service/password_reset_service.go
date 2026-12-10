@@ -82,8 +82,12 @@ type PasswordResetResult struct {
 
 // normalizeAndValidatePhone 归一化并校验手机号。
 //
-// 归一化复用 openapi_service.go 的 normalizePhone（去空格/横线、+86 归一），
+// 归一化复用 openapi_service.go 的 normalizePhone（去分隔符、+86 归一），
 // 避免两套规则——否则同一条号码在开放接口和密码重置里会被判成两种样子。
+//
+// 校验规则故意比发送路径的 recipientRe（5-25 位）更严，保持 8-15 位：
+// 这里校验的是「管理员自己的手机号」——它是登录凭证，值域就该按手机号收窄；
+// 而发送路径的收件方可能是 106 通道长号或 5 位服务号。两者语义不同，不合并。
 func normalizeAndValidatePhone(raw string) (string, error) {
 	cleaned := normalizePhone(raw)
 	if cleaned == "" {
@@ -98,9 +102,9 @@ func normalizeAndValidatePhone(raw string) (string, error) {
 // MaskPhone 打码显示，仅保留头部和尾部，用于回显给前端。
 // 完整号码不返回给前端也不写日志——它本身也是敏感信息。
 //
-// 注意与 openapi_service.go 的 maskPhone 的区别：那个在号码不是 11 位时**原样返回**，
-// 是给开放接口日志用的（短号/测试号保留可读性）。这里的规则更严，任何长度都打码，
-// 因为它是回显给浏览器的，一旦原样返回就等于把安全手机号泄露在页面上。
+// 与 openapi_service.go 的 maskPhone 的差别只在用途和细节：
+// 那个写日志/发送记录列表，11 位时保留前三后四便于认出是谁、短号保留首尾各 1 位；
+// 这里是回显给浏览器的，≤7 位也照样打码（只留末位）——页面上漏一个字符都是泄露。
 func MaskPhone(phone string) string {
 	if phone == "" {
 		return ""

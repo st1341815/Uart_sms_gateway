@@ -202,8 +202,11 @@ func TestClientSend_RejectsAndAudits(t *testing.T) {
 		req  ClientSendRequest
 		code string
 	}{
-		{"空手机号", ClientSendRequest{Content: "hi"}, "INVALID_PHONE"},
-		{"手机号格式错", ClientSendRequest{Phone: "12345", Content: "hi"}, "INVALID_PHONE"},
+		{"空号码", ClientSendRequest{Content: "hi"}, "INVALID_PHONE"},
+		// 收件号码不再限定大陆手机（1.10.0 起为 5-25 位数字），所以"格式错"只能用
+		// 真正非法的东西来测：含字母 / 位数不够。
+		{"号码含字母", ClientSendRequest{Phone: "1380013800a", Content: "hi"}, "INVALID_PHONE"},
+		{"号码位数不够", ClientSendRequest{Phone: "1234", Content: "hi"}, "INVALID_PHONE"},
 		{"没内容", ClientSendRequest{Phone: "13800138000"}, "EMPTY_CONTENT"},
 		{"内容过长", ClientSendRequest{Phone: "13800138000", Content: longText(501)}, "CONTENT_TOO_LONG"},
 		{"模板不存在", ClientSendRequest{Phone: "13800138000", Template: "nope"}, "TEMPLATE_NOT_FOUND"},
