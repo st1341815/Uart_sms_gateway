@@ -114,7 +114,7 @@ if [ -n "${BINARY:-}" ]; then
     # 用现成二进制打包（例如从已构建的容器镜像 docker cp 出来的那份）：
     #   - 保证发布包与线上镜像里的可执行文件字节一致，不会出现「镜像里是 A、
     #     发布包里是另一次编译的 B」
-    #   - 调用方机器不需要 Go 工具链（部署机 s21 就没装 go，本地也没有）
+    #   - 调用方机器不需要 Go 工具链（部署机通常没装 go，本地也可能没有）
     [ -f "$BINARY" ] || { echo "✗ BINARY 指向的文件不存在：$BINARY" >&2; exit 1; }
     mkdir -p bin
     cp "$BINARY" bin/uart_sms_forwarder-linux-amd64

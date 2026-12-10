@@ -363,19 +363,18 @@ GITHUB_TOKEN=ghp_xxx make release
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `REMOTE_HOST` | `s21` | 构建/部署机（ssh config 别名或 `user@ip`） |
+| `REMOTE_HOST` | `sms-host` | 构建/部署机（ssh config 别名或 `user@ip`）。**占位值，按你的机器改** |
 | `SSH_CONFIG` | `$HOME/.ssh/config`（存在则用） | 见下方踩坑注记 |
-| `REMOTE_DIR` | `/home/unit3/sms-multi` | 线上部署目录 |
-| `CONTAINER` | `sms-multi` | 容器名 |
-| `IMAGE_REPO` | `smstext-multi-device` | 镜像仓库名 |
+| `REMOTE_DIR` | `/opt/sms-gateway` | 线上部署目录。**占位值，按你的机器改** |
+| `CONTAINER` | `sms-gateway` | 容器名 |
+| `IMAGE_REPO` | `sms-gateway` | 镜像仓库名 |
 | `HEALTH_URL` | 自动解析（`ssh -G` 取真实 IP） | 健康检查地址，见下方踩坑注记 |
 
-> **本机踩坑：OpenSSH 不读 `$HOME/.ssh/config`。** 它按 passwd 里记录的 home 找配置，
-> 而本机 `HOME` 已被 Octop 挪到 `/vol1/@appshare/octop-native/data`，
-> 于是 `ssh s21` 直接报 `Could not resolve hostname`。脚本因此默认加 `-F $HOME/.ssh/config`
-> 兜底；`git push` 走 `https + token`，不受影响。
+> **踩坑：OpenSSH 不读被改写过的 `$HOME`。** 它按 passwd 里记录的 home 找配置，
+> 若运行环境把 `HOME` 指向别处（容器、守护进程、自托管面板都常见），
+> `ssh <别名>` 会直接报 `Could not resolve hostname`。脚本因此兜底加 `-F $HOME/.ssh/config`。
 
-> **踩坑：健康检查不要直接用 `REMOTE_HOST`。** `s21` 这类 ssh 别名在 HTTP 里解析不了，
+> **踩坑：健康检查不要直接用 `REMOTE_HOST`。** ssh 别名在 HTTP 里解析不了，
 > `curl` 直接返回 `exit=6`，于是 20 次轮询全部落空——一次成功的部署被误判成失败并回滚
 > （2026-11-06 真实踩过一次，白回滚一版）。脚本现在用 `ssh -G` 把别名还原成真实地址
 > 再拼 `HEALTH_URL`；手工指定时也要填 IP，别填别名。
@@ -390,7 +389,7 @@ GITHUB_TOKEN=ghp_xxx make release
 
 > **二进制不是重新交叉编译的，而是从刚构建好的镜像里 `docker cp` 出来的。**
 > 两个好处：发布包与线上跑的可执行文件**字节一致**（不会出现「镜像里是 A、包里是 B」）；
-> 构建机不必装 Go（s21 实测没有 `go`，Dockerfile.multi 本来就是在容器里编的）。
+> 构建机不必装 Go（部署机通常没装 `go`，Dockerfile.multi 本来就是在容器里编的）。
 > `internal/version` 的默认值就是发行版本号，所以裸 `go build` 出来的二进制自带正确版本。
 
 只想单独出包（不部署、不发版）：

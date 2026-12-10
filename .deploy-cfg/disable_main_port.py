@@ -1,5 +1,5 @@
 import os, shutil, datetime
-cfg = '/home/unit3/sms-multi/config.yaml'
+cfg = os.environ.get('CONFIG_PATH', '/opt/sms-gateway/config.yaml')
 ts = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
 lines = open(cfg, encoding='utf-8').read().splitlines(keepends=True)
 

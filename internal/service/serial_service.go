@@ -150,7 +150,7 @@ func (s *SerialService) SetDisplayNameResolver(fn func() string) {
 // 快照，而用户在界面上改的名字只落在 properties 表（device_names），
 // config.yaml 在容器里是只读挂载，压根写不回去。v1.6.0 之前所有通知
 // （新短信 / 来电 / SIM 上下线 / 补发失败回执）都取 deviceConfig.Name，
-// 于是改完名 webhook 里收到的仍然是「移动新卡」这种开机默认名。
+// 于是改完名 webhook 里收到的仍然是配置文件里那个开机默认名。
 func (s *SerialService) displayName() string {
 	if s.displayNameFn != nil {
 		return s.displayNameFn()

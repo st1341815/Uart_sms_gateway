@@ -23,9 +23,9 @@
 #   - GITHUB_TOKEN：仅发布阶段需要（推送 + 建 Release），不落盘
 #
 # 可覆盖的变量（环境变量）：
-#   REMOTE_HOST     默认 s21               ssh config 别名或 user@ip
+#   REMOTE_HOST     默认 sms-host          ssh config 别名或 user@ip（占位，按你的机器改）
 #   SSH_CONFIG      默认 $HOME/.ssh/config（存在则用）     需要 -F 指定配置时填
-#   REMOTE_DIR      默认 /home/unit3/sms-multi   线上部署目录
+#   REMOTE_DIR      默认 /opt/sms-gateway     线上部署目录（占位，按你的机器改）
 #   CONTAINER       默认 sms-multi         容器名
 #   IMAGE_REPO      默认 smstext-multi-device    镜像仓库名
 #   GITHUB_REPO     默认 st1341815/Uart_sms_gateway
@@ -36,16 +36,18 @@
 set -euo pipefail
 
 # ---------- 配置 ----------
-REMOTE_HOST="${REMOTE_HOST:-s21}"
+# 默认值一律是中性占位：仓库是公开的，不放真实主机别名与家目录用户名。
+# 想固定成自己的机器，export 这两个变量，或改这两行的默认值（别提交）。
+REMOTE_HOST="${REMOTE_HOST:-sms-host}"
 SSH_CONFIG="${SSH_CONFIG:-}"
 # OpenSSH 是按 passwd 里记录的 home 找 ~/.ssh/config，不认 $HOME。
-# 本机 HOME 被 Octop 挪到 /vol1/.../data，ssh 直接连 "s21" 会报 Could not resolve hostname。
+# 若运行环境把 HOME 指到别处（容器/守护进程），ssh 直接连别名会报 Could not resolve hostname。
 # 显式 -F 与被 ssh 自动读取等价，所以这里兜底探测，不影响正常环境。
 if [ -z "$SSH_CONFIG" ] && [ -r "$HOME/.ssh/config" ]; then
     SSH_CONFIG="$HOME/.ssh/config"
 fi
-REMOTE_DIR="${REMOTE_DIR:-/home/unit3/sms-multi}"
-CONTAINER="${CONTAINER:-sms-multi}"
+REMOTE_DIR="${REMOTE_DIR:-/opt/sms-gateway}"
+CONTAINER="${CONTAINER:-sms-gateway}"
 IMAGE_REPO="${IMAGE_REPO:-smstext-multi-device}"
 GITHUB_REPO="${GITHUB_REPO:-st1341815/Uart_sms_gateway}"
 HEALTH_URL="${HEALTH_URL:-}"
@@ -159,9 +161,9 @@ fi
 ok "工作区干净（HEAD $(git rev-parse --short HEAD)）"
 
 # 健康检查地址必须用**能解析**的主机名。
-# REMOTE_HOST 通常是 ssh 别名（s21），curl 解析不了它，于是 20 次轮询全部落空，
+# REMOTE_HOST 通常是 ssh 别名（如 sms-host），curl 解析不了它，于是 20 次轮询全部落空，
 # 一次成功的部署被误判成失败、白白回滚 —— 2026-11-06 真实踩过。
-# ssh -G 能把别名还原成真实地址（s21 → 192.168.1.21）。
+# ssh -G 能把别名还原成真实地址（别名 → 真实 IP）。
 if [ -z "$HEALTH_URL" ]; then
     if [ -n "$SSH_CONFIG" ]; then
         _HOST_ADDR=$(ssh -F "$SSH_CONFIG" -G "$REMOTE_HOST" 2>/dev/null | awk '$1=="hostname"{print $2; exit}' || true)
@@ -427,7 +429,7 @@ elif [ "$DRY_RUN" = 1 ]; then
 else
     # 二进制直接从已构建的镜像里抽，而不是重新交叉编译：
     #   1) 与线上跑的可执行文件字节一致，不会出现「镜像里是 A、发布包里是 B」
-    #   2) 构建机不需要 Go 工具链（s21 实测没有 go），省掉 go mod download 那几分钟
+    #   2) 构建机不需要 Go 工具链（部署机通常没装 go），省掉 go mod download 那几分钟
     # Dockerfile.multi 是裸 go build，而 internal/version 的默认值就是发行版本号，
     # 所以抽出来的二进制自带正确版本，不需要 -ldflags 注入。
     REMOTE_BIN="/tmp/uart_sms_forwarder-${VERSION}"

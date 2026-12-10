@@ -23,13 +23,13 @@ func TestDeviceManagerDisplayNamePrecedence(t *testing.T) {
 		{
 			name:       "无覆盖时用 config 名",
 			id:         "sms1",
-			configName: "移动新卡",
-			want:       "移动新卡",
+			configName: "移动 A 卡",
+			want:       "移动 A 卡",
 		},
 		{
 			name:       "有覆盖时用覆盖名",
 			id:         "sms1",
-			configName: "移动新卡",
+			configName: "移动 A 卡",
 			override:   "联通151命名卡",
 			hasOver:    true,
 			want:       "联通151命名卡",
@@ -37,10 +37,10 @@ func TestDeviceManagerDisplayNamePrecedence(t *testing.T) {
 		{
 			name:       "覆盖名为空串视为未覆盖",
 			id:         "sms1",
-			configName: "移动新卡",
+			configName: "移动 A 卡",
 			override:   "",
 			hasOver:    true,
-			want:       "移动新卡",
+			want:       "移动 A 卡",
 		},
 		{
 			name: "config 名也为空时回退设备 ID",
@@ -67,7 +67,7 @@ func TestDeviceManagerDisplayNamePrecedence(t *testing.T) {
 // 手里那份 config.DeviceConfig 是启动快照。所有推送（短信/来电/SIM 上下线/
 // 补发失败）都必须走 displayName()，改名后立刻生效。
 func TestSerialServiceDisplayNameFollowsRename(t *testing.T) {
-	dc := config.DeviceConfig{ID: "sms3", Name: "移动新卡", Port: "/dev/ttyUSB2", Enabled: true}
+	dc := config.DeviceConfig{ID: "sms3", Name: "移动 A 卡", Port: "/dev/ttyUSB2", Enabled: true}
 	serialCfg := config.SerialConfig{Devices: []config.DeviceConfig{dc}}
 
 	ss := NewSerialServiceWithDeviceID(
@@ -77,16 +77,16 @@ func TestSerialServiceDisplayNameFollowsRename(t *testing.T) {
 	)
 
 	// 未注入解析器（例如单测里直接构造）：回退到 config 名，保持老行为。
-	if got := ss.displayName(); got != "移动新卡" {
-		t.Fatalf("未注入解析器时 displayName() = %q, want %q", got, "移动新卡")
+	if got := ss.displayName(); got != "移动 A 卡" {
+		t.Fatalf("未注入解析器时 displayName() = %q, want %q", got, "移动 A 卡")
 	}
 
 	dm := NewDeviceManager(zap.NewNop(), serialCfg, nil, nil, nil)
 	ss.SetDisplayNameResolver(func() string { return dm.displayName(dc.ID, dc.Name) })
 
 	// 注入后、尚未改名：仍是 config 名。
-	if got := ss.displayName(); got != "移动新卡" {
-		t.Fatalf("注入后未改名 displayName() = %q, want %q", got, "移动新卡")
+	if got := ss.displayName(); got != "移动 A 卡" {
+		t.Fatalf("注入后未改名 displayName() = %q, want %q", got, "移动 A 卡")
 	}
 
 	// 用户在界面上改名 —— 落 properties 表，内存里就是这份覆盖层。
@@ -102,8 +102,8 @@ func TestSerialServiceDisplayNameFollowsRename(t *testing.T) {
 		t.Fatalf("GetDeviceDisplayName(%q) = %q, want %q", dc.ID, got, "联通151命名卡")
 	}
 	// 覆盖只发生在内存层，SerialService 的快照本身不该被改动。
-	if got := ss.GetDeviceConfig().Name; got != "移动新卡" {
-		t.Fatalf("DeviceConfig 快照被篡改：Name = %q, want %q", got, "移动新卡")
+	if got := ss.GetDeviceConfig().Name; got != "移动 A 卡" {
+		t.Fatalf("DeviceConfig 快照被篡改：Name = %q, want %q", got, "移动 A 卡")
 	}
 }
 
