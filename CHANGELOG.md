@@ -66,9 +66,6 @@ FIXES-2026-11-01.md 里 P0-2 那条待办（「示例/文档里有真实手机�
 - 测试夹具里的真实设备默认名（`device_display_name_test.go` 12 处、`serial_service.go`
   一处注释）换成 `移动 A 卡`，测试逻辑与断言不变。
 
-> 只清工作区不够：**git 历史里的旧 commit 仍然可查**。要彻底抹掉得重写历史
-> （`git filter-repo`）并强推，代价是所有已 clone 的副本与已发布 tag 失效。
-
 ### 已知边界
 
 打码只挡「屏幕上的泄露」。接口 `GET /api/clients/register-codes` 仍然返回完整码——
