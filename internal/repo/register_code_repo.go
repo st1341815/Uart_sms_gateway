@@ -85,6 +85,26 @@ func (r *RegisterCodeRepo) Consume(ctx context.Context, code, deviceID string, n
 	return res.RowsAffected > 0, nil
 }
 
+// ListUsable 列出「现在还能用」的注册码：未被使用、且未过期。
+//
+// 管理端默认只看这个集合。注册码是一次性闸门，用完即废；把已用/已过期的
+// 那几十条留在页面上只是噪音——它们没法再撤回，也不能再注册，唯一作用是
+// 让人误以为「这里有一堆还能用的码」。历史仍在库里，需要排查时走 ListRecent。
+func (r *RegisterCodeRepo) ListUsable(ctx context.Context, nowMs int64) ([]models.RegisterCode, error) {
+	var list []models.RegisterCode
+	err := r.db.WithContext(ctx).
+		Where("used_at = 0 AND expires_at > ?", nowMs).
+		Order("created_at DESC").
+		Find(&list).Error
+	if err != nil {
+		return nil, fmt.Errorf("列出可用注册码失败: %w", err)
+	}
+	if list == nil {
+		list = []models.RegisterCode{}
+	}
+	return list, nil
+}
+
 // ListRecent 按创建时间倒序列出最近的注册码，供管理端展示。
 func (r *RegisterCodeRepo) ListRecent(ctx context.Context, limit int) ([]models.RegisterCode, error) {
 	if limit <= 0 {

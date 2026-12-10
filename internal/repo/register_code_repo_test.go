@@ -264,3 +264,53 @@ func TestRegisterCodeRepo_DeleteStale(t *testing.T) {
 		t.Fatalf("陈旧的注册码未被清理: %+v", names)
 	}
 }
+
+// TestListUsable_OnlyReturnsUsable 管理端默认只看「现在还能用」的码。
+//
+// 已使用 / 已过期的码不进这个集合：它们没法再注册、也没法撤回，
+// 列在页面上只会让人误以为「这里有一堆还能用的」。
+func TestListUsable_OnlyReturnsUsable(t *testing.T) {
+	db := openRepoTestDB(t, &models.RegisterCode{})
+	ctx := context.Background()
+	r := NewRegisterCodeRepo(db)
+
+	now := time.UnixMilli(1_700_000_000_000)
+
+	// 可用：刚生成，未使用
+	if err := r.Create(ctx, newTestCode(t, "rc_usable", now)); err != nil {
+		t.Fatalf("创建失败: %v", err)
+	}
+	// 已使用：有效期内但 used_at 非 0
+	used := newTestCode(t, "rc_used", now)
+	used.UsedAt = now.UnixMilli()
+	if err := r.Create(ctx, used); err != nil {
+		t.Fatalf("创建失败: %v", err)
+	}
+	// 已过期：5 分钟有效期，一小时前生成
+	if err := r.Create(ctx, newTestCode(t, "rc_expired", now.Add(-time.Hour))); err != nil {
+		t.Fatalf("创建失败: %v", err)
+	}
+
+	list, err := r.ListUsable(ctx, now.UnixMilli())
+	if err != nil {
+		t.Fatalf("查询可用码失败: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("应只剩 1 张可用码，实际 %d 张: %+v", len(list), list)
+	}
+	if list[0].Code != "rc_usable" {
+		t.Fatalf("可用码不对: %s", list[0].Code)
+	}
+
+	// 空集合必须是非 nil 切片，前端才不会拿到 null
+	if _, err := r.ListUsable(ctx, now.Add(2*time.Hour).UnixMilli()); err != nil {
+		t.Fatalf("查询失败: %v", err)
+	}
+	empty, _ := r.ListUsable(ctx, now.Add(2*time.Hour).UnixMilli())
+	if empty == nil {
+		t.Fatalf("无可用码时应返回空切片而不是 nil")
+	}
+	if len(empty) != 0 {
+		t.Fatalf("过期后不应有可用码，实际 %d 张", len(empty))
+	}
+}

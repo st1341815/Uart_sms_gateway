@@ -65,7 +65,9 @@ func (h *ClientAdminHandler) ListRegisterCodes(c echo.Context) error {
 			limit = n
 		}
 	}
-	list, err := h.codes.List(c.Request().Context(), limit)
+	// 默认只返回仍可用的码；include=all 才给完整台账（排查用）
+	includeAll := c.QueryParam("include") == "all"
+	list, err := h.codes.List(c.Request().Context(), limit, includeAll)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "查询失败"})
 	}

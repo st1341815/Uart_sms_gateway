@@ -65,9 +65,16 @@ func (s *RegisterCodeService) Generate(ctx context.Context, username, note strin
 	return rc, nil
 }
 
-// List 列出最近的注册码（管理端展示，含状态推导所需字段）。
-func (s *RegisterCodeService) List(ctx context.Context, limit int) ([]models.RegisterCode, error) {
-	return s.repo.ListRecent(ctx, limit)
+// List 列出管理端要展示的注册码。
+//
+// includeAll=false（默认）只给「仍可用」的那几条：页面上要的是
+// 「现在还有哪些码能拿去注册」，不是历史台账。
+// includeAll=true 才返回最近 N 条含已用/已过期的，留给排查用。
+func (s *RegisterCodeService) List(ctx context.Context, limit int, includeAll bool) ([]models.RegisterCode, error) {
+	if includeAll {
+		return s.repo.ListRecent(ctx, limit)
+	}
+	return s.repo.ListUsable(ctx, time.Now().UnixMilli())
 }
 
 // Revoke 撤回一张尚未使用的注册码。

@@ -49,18 +49,6 @@ const fmtTime = (ms?: number): string => {
 const remainMinutes = (expiresAt: number): number =>
     Math.max(0, Math.floor((expiresAt - Date.now()) / 60000));
 
-const CODE_TONE: Record<RegisterCode['status'], string> = {
-    unused: 'border-ok/30 bg-ok/10 text-ok',
-    used: 'border-line bg-surface-2 text-fg-3',
-    expired: 'border-warn/30 bg-warn/10 text-warn',
-};
-
-const CODE_TEXT: Record<RegisterCode['status'], string> = {
-    unused: '可用',
-    used: '已使用',
-    expired: '已过期',
-};
-
 export default function AndroidDevices() {
     const qc = useQueryClient();
     const [showForm, setShowForm] = useState(false);
@@ -80,6 +68,12 @@ export default function AndroidDevices() {
 
     const devices = useMemo(() => devResp?.devices ?? [], [devResp]);
     const codes = useMemo(() => codeResp?.codes ?? [], [codeResp]);
+    // 刚生成的那张码正在顶部大卡片里展示（且只显示这一次），
+    // 列表里再铺一遍就是同一串码出现两次——排除掉它。
+    const pendingCodes = useMemo(
+        () => codes.filter((c) => c.code !== issued?.code),
+        [codes, issued],
+    );
     const activeDevices = devices.filter((d) => d.status === 'active');
 
     const createMut = useMutation({
@@ -245,20 +239,20 @@ export default function AndroidDevices() {
                 )}
             </section>
 
-            {/* ===== 注册码台账 ===== */}
-            <section className="space-y-3">
-                <div className="flex items-baseline gap-2">
-                    <h2 className="text-sm font-bold text-fg">注册码</h2>
-                    <span className="text-[11px] text-fg-3">最近 50 条</span>
-                </div>
-
-                {codes.length === 0 ? (
-                    <div className="rounded-md border border-line bg-surface px-5 py-8 text-center text-xs text-fg-3">
-                        还没有生成过注册码
+            {/* ===== 待使用的注册码 =====
+                只显示「现在还能用」的码：一次性、5 分钟后过期，用完或过期就自动从
+                这里消失。早先列的是「最近 50 条」含已用/已过期，页面上留着一堆废码
+                只是噪音——它们既不能再注册，也无法撤回。一条可用都没有时整块不渲染。 */}
+            {pendingCodes.length > 0 && (
+                <section className="space-y-3">
+                    <div className="flex items-baseline gap-2">
+                        <h2 className="text-sm font-bold text-fg">待使用的注册码</h2>
+                        <span className="text-[11px] text-fg-3">
+                            {pendingCodes.length} 张 · 用过或过期即从列表消失
+                        </span>
                     </div>
-                ) : (
                     <div className="overflow-hidden rounded-md border border-line bg-surface">
-                        {codes.map((c, i) => (
+                        {pendingCodes.map((c, i) => (
                             <div
                                 key={c.code}
                                 className={cn(
@@ -267,39 +261,27 @@ export default function AndroidDevices() {
                                 )}
                             >
                                 <div className="min-w-[240px] flex-1">
-                                    <div className="flex items-center gap-2">
-                                        <span className="select-all font-mono text-[13px] font-semibold text-fg">
-                                            {c.code}
-                                        </span>
-                                        <span className={cn('rounded-full border px-2 py-0.5 text-[10px] font-semibold', CODE_TONE[c.status])}>
-                                            {CODE_TEXT[c.status]}
-                                        </span>
-                                    </div>
+                                    <span className="select-all font-mono text-[13px] font-semibold text-fg">
+                                        {c.code}
+                                    </span>
                                     <div className="mt-1 text-[11px] text-fg-3">
-                                        {c.note || '无备注'} · {fmtTime(c.createdAt)} 生成
-                                        {c.status === 'used'
-                                            ? ` · ${fmtTime(c.usedAt)} 被 ${c.usedBy.slice(0, 12) || '设备'}… 使用`
-                                            : c.status === 'unused'
-                                                ? ` · ${remainMinutes(c.expiresAt)} 分钟后过期`
-                                                : ' · 已过期未使用'}
+                                        {c.note || '无备注'} · {fmtTime(c.createdAt)} 生成 · 还剩{' '}
+                                        {remainMinutes(c.expiresAt)} 分钟
                                     </div>
                                 </div>
-
-                                {c.status === 'unused' && (
-                                    <Button
-                                        size="sm"
-                                        variant="outline"
-                                        onClick={() => revokeCodeMut.mutate(c.code)}
-                                    >
-                                        <Ban className="size-3.5"/>
-                                        撤回
-                                    </Button>
-                                )}
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => revokeCodeMut.mutate(c.code)}
+                                >
+                                    <Ban className="size-3.5"/>
+                                    撤回
+                                </Button>
                             </div>
                         ))}
                     </div>
-                )}
-            </section>
+                </section>
+            )}
 
             <div className="flex items-start gap-2 rounded-md border border-line bg-surface-2 px-4 py-3 text-[11px] leading-5 text-fg-3">
                 <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok"/>
