@@ -21,6 +21,53 @@
 
 ---
 
+## [1.9.1] — 2026-12-10
+
+**撤销 1.9.0 引入的 TLS / mTLS**。这套能力最终没有被采用——既然不打算用它，
+就不该把 300 行证书加载、fail-closed 逻辑和一份部署文档留在仓库里等人维护。
+
+### 移除
+
+- `remove` `App.OpenAPI.TLS.{CertFile,KeyFile,ClientCAFile}` 三项配置，
+  连同 `config.TLSConfig`、`buildTLSConfig`、`ServeTLS` 分支一并删掉。
+
+  独立端口（`App.OpenAPI.ListenAddr`）**本身保留**：它的隔离价值来自
+  「只挂 `/openapi/*` + `/client/v1/*`，不挂管理台 SPA、不挂 `/api/*`」，
+  与传输层加不加密无关。8081 现在回到纯 HTTP，和 1.8.0 的行为一致。
+- `remove` `scripts/enable_mtls.py`、`docs/mtls-setup.md`、
+  `buildTLSConfig` 的 4 组测试（普通 TLS / mTLS / 证书缺失 / CA 非 PEM）。
+- `remove` s21 上的 `certs/` 与 compose 的 `./certs:/app/certs:ro` 挂载
+  （证书移走备份为 `certs.removed-20261210-075022/`，其 CA 私钥在打包 APK 时已丢弃，
+  本就无法续签，留着只会成为「以为还能用」的幻觉）。
+
+### 变更
+
+- `change` 独立端口启动行不再打印 `scheme` / `mtls` 字段，
+  现在是 `{"addr": "0.0.0.0:8081", "trusted_proxy": ""}`。
+- `test` 换掉证书测试，改成 `buildIPExtractor` 的 9 组用例（可信反代、伪造头必须忽略、
+  RemoteAddr 无端口、配置带空格等）。来源 IP 是 AK/SK 白名单和「同 IP 登录失败次数」
+  的唯一输入，这条规则错一处，两类防护同时失效。
+
+### 兼容
+
+旧 `config.yaml` 里残留的 `TLS:` 段会被 JSON 解码静默忽略，不影响启动——
+升级到 1.9.1 不需要先改配置就能跑起来。
+
+### 验收（s21，2026-12-10）
+
+| 项 | 结果 |
+|---|---|
+| 镜像 | `smstext-multi-device:1.9.1`，Up (healthy) |
+| 8081 明文 `/health` | `200` `{"status":"ok"}` |
+| `https://…:8081/health` | `000`（不再有 TLS 层） |
+| 8080 主端口 | `200`，行为不变 |
+| 设备自检 | `devices: 3, modules: 3, unconfigured: 0, error: 0` |
+| 三张卡 | 联通 / 移动 / O2 UK 全部 `online` |
+| 客户端 v1.0.4 端到端 | 模拟器连 8081 注册，返回业务码 `CODE_INVALID`（链路通到业务层） |
+| 回滚点 | s21 上 `smstext-multi-device:prev` = 1.9.0；配置备份 `config.yaml.bak-pre-191-*` |
+
+---
+
 ## [1.9.0] — 2026-12-10
 
 **把「公网上的一个 HTTP 接口」收成一个只认证书的端点**，顺带补掉三个真实的攻击面。

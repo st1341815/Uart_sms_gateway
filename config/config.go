@@ -1,7 +1,5 @@
 package config
 
-import "strings"
-
 type AppConfig struct {
 	JWT     JWTConfig         `json:"JWT"`
 	Users   map[string]string `json:"Users"`   // 用户名 -> bcrypt加密的密码
@@ -36,18 +34,6 @@ type OpenAPIConfig struct {
 	// 用指针而不是 bool：`false` 与「配置里没写」必须能区分开，否则升级即断站。
 	ExposeClientOnMainPort *bool `json:"ExposeClientOnMainPort"`
 
-	// TLS 独立端口的传输层配置。
-	//
-	// 三项全空 = 纯 HTTP（旧行为）。CertFile+KeyFile 齐全 = HTTPS。
-	// 再加 ClientCAFile = mTLS：TLS 握手阶段就要客户端证书，
-	// 拿不到证书的客户端连协议都握不上，根本走不到 /client/v1 的鉴权层。
-	//
-	// ⚠️ 客户端证书是「打进 APK 的共享凭据」，不是硬件绑定：能反编译 APK
-	// 的人可以把它挖出来。它挡的是扫描器、浏览器、随手 curl 的脚本，
-	// 不是有备而来的逆向者。真正的 App 完整性证明需要 Play Integrity，
-	// 国内设备没有 GMS，此路不通——这一层做到头就是这里，别再往上加复杂度。
-	TLS TLSConfig `json:"TLS"`
-
 	// RequireLogin 业务接口（短信 / 会话 / 发送）是否强制要求「账号登录态」。
 	//
 	// 两层闸门的默认值刻意分开：
@@ -80,30 +66,6 @@ type DeviceConfig struct {
 	Port        string `json:"Port"`         // 串口路径，如 "/dev/ttyACM2"
 	Description string `json:"Description"`  // 可选描述
 	Enabled     bool   `json:"Enabled"`      // 是否启用
-}
-
-// TLSConfig 独立端口的 TLS / mTLS 配置。
-//
-// 相对路径按进程工作目录（容器里是 /app）解析，与 config.yaml 里 data/logs
-// 的既有写法保持一致——部署时证书放 ./certs/，bind mount 进容器即可。
-type TLSConfig struct {
-	// CertFile 服务端证书链（PEM，可含中间证书）
-	CertFile string `json:"CertFile"`
-	// KeyFile 服务端私钥（PEM，PKCS#8 / EC / RSA 均可）
-	KeyFile string `json:"KeyFile"`
-	// ClientCAFile 客户端证书的签发 CA（PEM）。非空即启用 mTLS：
-	// 连接必须出示由该 CA 签发的、未过期的客户端证书。
-	ClientCAFile string `json:"ClientCAFile"`
-}
-
-// Enabled 是否配置了服务端证书。
-func (c TLSConfig) Enabled() bool {
-	return strings.TrimSpace(c.CertFile) != "" && strings.TrimSpace(c.KeyFile) != ""
-}
-
-// MTLS 是否要求客户端证书。
-func (c TLSConfig) MTLS() bool {
-	return c.Enabled() && strings.TrimSpace(c.ClientCAFile) != ""
 }
 
 // OIDCConfig OIDC认证配置
