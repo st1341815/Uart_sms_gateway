@@ -64,6 +64,8 @@
 | 设备自检 | `devices: 3, modules: 3, unconfigured: 0, error: 0` |
 | 三张卡 | 联通 / 移动 / O2 UK 全部 `online` |
 | 客户端 v1.0.4 端到端 | 模拟器连 8081 注册，返回业务码 `CODE_INVALID`（链路通到业务层） |
+| `ExposeClientOnMainPort: false` 已启用 | 8080 `/client/v1/devices` → **404**（改前是 401）；8081 同路径 → 401 |
+| 隔离复核 | 8081 上 `/` 与 `/api/*` 均 404，管理台与 JWT 接口只在 8080 |
 | 回滚点 | s21 上 `smstext-multi-device:prev` = 1.9.0；配置备份 `config.yaml.bak-pre-191-*` |
 
 ---
