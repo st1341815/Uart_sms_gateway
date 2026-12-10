@@ -21,6 +21,31 @@
 
 ---
 
+## [1.8.0] — 2026-12-10
+
+**客户端第二层闸门：账号登录**。设备签名回答「这台手机是不是我们授权的客户端」，
+但回答不了「现在操作的人是谁」——手机借人、被捡到、App 落到别人手里，签名照样通过。
+本版补上用户身份层，并把两层职责写进协议文档。
+
+- 新接口 `POST /client/v1/login`：**要求设备签名、不要求 token**（否则永远登不上），
+  用户名密码换 JWT，复用管理台那套 `AccountService.Login`（bcrypt + `login_guard` 限流）
+- 设备归属校验：注册码由某账号生成 → 设备归属该账号；登录时 `设备归属 ≠ 登录账号`
+  直接 `403 DEVICE_OWNER_MISMATCH`。归属为空的历史设备放行（不阻断老机器）
+- 新中间件 `ClientUserAuth`：解析 `Authorization: Bearer`，把 username 放进 context；
+  token 无效一律 401，**不因「开关没开」而静默放行**
+- 配置项 `App.OpenAPI.RequireLogin`（默认 `false`）：
+  - `false` —— 只验设备签名，带了 token 才校验（老 App 无登录页，升级服务端不能把人锁在门外）
+  - `true` —— 除 `/register`、`/login` 外都要求有效 token
+- 协议文档 `docs/安卓客户端接入协议.md` 新增 §6「账号登录（第二层闸门）」：
+  接口、归属校验、开关语义、token 过期的两种处理、首次使用完整时序；
+  错误码表补 `INVALID_CREDENTIALS` / `DEVICE_OWNER_MISMATCH` / `MISSING_TOKEN` /
+  `TOKEN_MALFORMED` / `TOKEN_INVALID` / `TOO_MANY_ATTEMPTS`（原 §6-§10 顺延为 §7-§11）
+- 新增 `tools/client_smoke.py`：纯 Python 冒烟脚本，跑完「管理台登录 → 发注册码 →
+  设备注册 → 账号登录 → 业务接口」全链路，两种 `RequireLogin` 模式各 16 项断言
+  - 里面有两条踩坑注释值得留：注册码响应是 `{"code": {"code": "rc_.."}}` 双层结构；
+    Python 侧签名必须 `ec.ECDSA(utils.Prehashed(SHA256))`，否则会多哈希一次变成
+    `sha256(sha256(串))`，表现为「格式全对但永远 BAD_SIGNATURE」
+
 ## [1.7.0] — 2026-12-10
 
 **客户端不再共用 `/openapi` 的 AK/SK**，改成「一次性注册码 + 设备密钥对签名」。

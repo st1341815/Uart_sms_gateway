@@ -23,6 +23,17 @@ type OpenAPIConfig struct {
 	// 只有来自该 IP 的连接才允许读 X-Real-IP / X-Forwarded-For；
 	// 留空则完全忽略这些头，一律用 TCP 对端地址。
 	TrustedProxy string `json:"TrustedProxy"`
+
+	// RequireLogin 业务接口（短信 / 会话 / 发送）是否强制要求「账号登录态」。
+	//
+	// 两层闸门的默认值刻意分开：
+	//   设备签名（ClientAuth）永远强制 —— 没有它，任何抓包者都能冒充客户端；
+	//   账号登录（JWT）默认不强制 —— 老版本 App 没有登录页，一上来就 401 会让
+	//   已部署的机器直接不能用。App 更新到带登录页的版本后，把它改成 true。
+	//
+	// 设 true 后，除 /register 与 /login 外，客户端接口都要求
+	// Authorization: Bearer <token>；token 无效不会降级放行，而是 401。
+	RequireLogin bool `json:"RequireLogin"`
 }
 
 // JWTConfig JWT配置

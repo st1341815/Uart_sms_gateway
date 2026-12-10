@@ -24,6 +24,7 @@ type ClientAPIHandler struct {
 	cursors   *service.ConversationCursorService
 	templates *service.TemplateService
 	events    *service.EventHub
+	accounts  *service.AccountService
 }
 
 func NewClientAPIHandler(
@@ -33,6 +34,7 @@ func NewClientAPIHandler(
 	cursors *service.ConversationCursorService,
 	events *service.EventHub,
 	templates *service.TemplateService,
+	accounts *service.AccountService,
 ) *ClientAPIHandler {
 	return &ClientAPIHandler{
 		logger:    logger,
@@ -41,6 +43,7 @@ func NewClientAPIHandler(
 		cursors:   cursors,
 		events:    events,
 		templates: templates,
+		accounts:  accounts,
 	}
 }
 
@@ -71,6 +74,94 @@ func (h *ClientAPIHandler) Register(c echo.Context) error {
 
 	return c.JSON(http.StatusOK, apiResponse{
 		Success: true, Code: "OK", Message: "注册成功", Data: result,
+	})
+}
+
+// ClientLoginRequest 客户端账号登录请求体。
+type ClientLoginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// Login POST /client/v1/login
+//
+// 两层闸门里的第二层。必须同时理解清楚它和注册（Register）的分工：
+//
+//	Register → 「这台手机被允许接入」（注册码换设备身份，一次）
+//	Login    → 「现在用这台手机的人是谁」（账号密码换 token，7 天后过期）
+//
+// 为什么登录也要求设备签名：不给签名的话这个接口就是公网上的一个裸爆破入口，
+// 谁都能拿 admin 的密码来试。挂在签名后面，攻击者先得搞到一枚一次性注册码
+// 和一台合法设备，成本高了两个数量级。
+//
+// 为什么校验设备归属：dev.Username 是注册码生成者的账号。若允许任意账号登录
+// 任何设备，设备归属就失去意义（A 的手机登录 B 的账号发短信，审计全乱）。
+// 老数据 dev.Username 为空时放行——那是本功能上线前注册的设备。
+func (h *ClientAPIHandler) Login(c echo.Context) error {
+	dev := middleware.GetClientDevice(c)
+	if dev == nil {
+		return c.JSON(http.StatusUnauthorized, apiResponse{
+			Success: false, Code: "MISSING_AUTH", Message: "未认证：登录接口同样要求设备签名",
+		})
+	}
+
+	var req ClientLoginRequest
+	if err := c.Bind(&req); err != nil {
+		return c.JSON(http.StatusBadRequest, apiResponse{
+			Success: false, Code: "INVALID_JSON", Message: "请求体不是合法 JSON",
+		})
+	}
+	req.Username = strings.TrimSpace(req.Username)
+	if req.Username == "" || req.Password == "" {
+		return c.JSON(http.StatusBadRequest, apiResponse{
+			Success: false, Code: "MISSING_FIELDS", Message: "用户名和密码不能为空",
+		})
+	}
+
+	if dev.Username != "" && dev.Username != req.Username {
+		h.logger.Warn("客户端登录被拒：账号与设备归属不一致",
+			zap.String("device", dev.ID),
+			zap.String("device_owner", dev.Username),
+			zap.String("login_as", req.Username),
+			zap.String("ip", c.RealIP()))
+		return c.JSON(http.StatusForbidden, apiResponse{
+			Success: false, Code: "DEVICE_OWNER_MISMATCH",
+			Message: "该设备属于账号 " + dev.Username + "，不能用其他账号登录",
+		})
+	}
+
+	resp, err := h.accounts.Login(c.Request().Context(), req.Username, req.Password, c.RealIP())
+	if err != nil {
+		// 被限流要能和「密码错」区分开：429 + Retry-After，让客户端提示「稍后再试」
+		// 而不是「密码错了」——这两种提示会让人做出完全不同的动作（改密码 vs 等）。
+		var throttled *service.ThrottledError
+		if errors.As(err, &throttled) {
+			retry := int(throttled.RetryAfter.Seconds())
+			if retry < 1 {
+				retry = 1
+			}
+			c.Response().Header().Set("Retry-After", strconv.Itoa(retry))
+			return c.JSON(http.StatusTooManyRequests, apiResponse{
+				Success: false, Code: "TOO_MANY_ATTEMPTS", Message: throttled.Error(),
+			})
+		}
+		return c.JSON(http.StatusUnauthorized, apiResponse{
+			Success: false, Code: "INVALID_CREDENTIALS", Message: "用户名或密码错误",
+		})
+	}
+
+	h.logger.Info("客户端登录成功",
+		zap.String("device", dev.ID),
+		zap.String("username", req.Username),
+		zap.String("ip", c.RealIP()))
+
+	return c.JSON(http.StatusOK, apiResponse{
+		Success: true, Code: "OK", Message: "登录成功",
+		Data: map[string]any{
+			"token":     resp.Token,
+			"username":  resp.User.Username,
+			"expiresAt": resp.ExpiresAt,
+		},
 	})
 }
 

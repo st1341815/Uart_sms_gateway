@@ -42,6 +42,8 @@ type Handlers struct {
 	ClientAPI   *handler.ClientAPIHandler
 	// ClientAuth 客户端签名校验中间件，独立端口也要用同一份
 	ClientAuth echo.MiddlewareFunc
+	// ClientUserAuth 客户端账号登录态中间件（第二层闸门），独立端口同样共用
+	ClientUserAuth echo.MiddlewareFunc
 }
 
 func Run(configPath string) {
@@ -212,7 +214,7 @@ func setup(app *orz.App, configPath string) error {
 	textMessageService.SetPublisher(eventHub)
 	clientAdminHandler := handler.NewClientAdminHandler(logger, registerCodeService, clientDeviceService)
 	clientAPIHandler := handler.NewClientAPIHandler(logger, clientDeviceService, clientMessageService,
-		conversationCursorService, eventHub, templateService)
+		conversationCursorService, eventHub, templateService, accountService)
 
 	handlers := &Handlers{
 		Auth:           authHandler,
@@ -230,6 +232,7 @@ func setup(app *orz.App, configPath string) error {
 		ClientAdmin:    clientAdminHandler,
 		ClientAPI:      clientAPIHandler,
 		ClientAuth:     middleware.ClientAuth(clientAuthService),
+		ClientUserAuth: middleware.ClientUserAuth(appConfig.JWT.Secret, appConfig.OpenAPI.RequireLogin, logger),
 	}
 
 	// 10. 设置 API 路由
@@ -315,21 +318,31 @@ func autoMigrate(db *gorm.DB) error {
 // 注册接口必须免认证——它是全系统唯一的无凭证入口，凭一次性注册码换取设备身份。
 // 其余接口统一走 ECDSA 验签，用子 group 显式隔离，避免「一个 Group 挂到底」
 // 把免认证接口和受保护接口混在同一层中间件里（漏挂一次就是洞）。
-func registerClientRoutes(g *echo.Group, handlers *Handlers) {
+func registerClientRoutes(g *echo.Group, handlers *Handlers, userAuth echo.MiddlewareFunc) {
+	// 唯一免签名入口：凭一次性注册码换设备身份。
 	g.POST("/register", handlers.ClientAPI.Register)
 
+	// 第一层：设备签名。以下全部要求 ES256 签名。
 	authed := g.Group("", handlers.ClientAuth)
-	authed.GET("/me", handlers.ClientAPI.Me)
-	authed.GET("/devices", handlers.ClientAPI.ListSendDevices)
-	authed.GET("/templates", handlers.ClientAPI.ListTemplates)
-	authed.POST("/messages", handlers.ClientAPI.SendSMS)
-	authed.GET("/conversations", handlers.ClientAPI.ListConversations)
-	authed.GET("/conversations/:peer/messages", handlers.ClientAPI.ListConversationMessages)
+
+	// 登录只要设备签名、**不要**登录态 —— 否则永远登不上（鸡生蛋）。
+	authed.POST("/login", handlers.ClientAPI.Login)
+
+	// 第二层：账号登录态。是否强制由 App.OpenAPI.RequireLogin 决定，
+	// 默认 false（旧 App 没有登录页，一上来 401 会让已部署机器直接不可用）。
+	user := authed.Group("", userAuth)
+
+	user.GET("/me", handlers.ClientAPI.Me)
+	user.GET("/devices", handlers.ClientAPI.ListSendDevices)
+	user.GET("/templates", handlers.ClientAPI.ListTemplates)
+	user.POST("/messages", handlers.ClientAPI.SendSMS)
+	user.GET("/conversations", handlers.ClientAPI.ListConversations)
+	user.GET("/conversations/:peer/messages", handlers.ClientAPI.ListConversationMessages)
 	// 已读标记是 POST：它有副作用（写位点），不该被当成可缓存的读操作。
-	authed.POST("/conversations/:peer/read", handlers.ClientAPI.MarkConversationRead)
-	authed.POST("/conversations/read-all", handlers.ClientAPI.MarkAllConversationsRead)
+	user.POST("/conversations/:peer/read", handlers.ClientAPI.MarkConversationRead)
+	user.POST("/conversations/read-all", handlers.ClientAPI.MarkAllConversationsRead)
 	// 实时通道：SSE 长连接，认证只在建连时做一次（重连需要重新签名 + 新 nonce）。
-	authed.GET("/events", handlers.ClientAPI.Events)
+	user.GET("/events", handlers.ClientAPI.Events)
 }
 
 // setupApi 设置API路由
@@ -500,7 +513,7 @@ func setupApi(app *orz.App, handlers *Handlers, appConfig *config.AppConfig, log
 	// 安卓客户端接口（ECDSA 验签）。
 	// 主端口也挂一份，纯粹为了在内网用 curl/浏览器直连调试；
 	// 手机走公网时应该连 App.OpenAPI 独立端口（那里有独立的 IPExtractor 信任边界）。
-	registerClientRoutes(e.Group("/client/v1"), handlers)
+	registerClientRoutes(e.Group("/client/v1"), handlers, handlers.ClientUserAuth)
 
 	// 健康检查接口（无需认证）
 	e.GET("/health", func(c echo.Context) error {
