@@ -1,10 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
     Ban,
     Check,
     Copy,
+    Eye,
+    EyeOff,
     Loader2,
     Plus,
     ShieldCheck,
@@ -31,12 +33,25 @@ import { cn, shortId } from '@/lib/utils';
 const inputClass =
     'h-9 w-full rounded-md border border-line bg-surface-2 px-3 text-sm text-fg outline-none placeholder:text-fg-3 focus:border-brand focus:bg-surface';
 
-function copy(text: string) {
+function copy(text: string, okMsg = '已复制') {
     navigator.clipboard?.writeText(text).then(
-        () => toast.success('已复制'),
+        () => toast.success(okMsg),
         () => toast.error('复制失败，请手动选择'),
     );
 }
+
+/** 点「显示」后多久自动重新打码：页面开着忘了关，码就一直明晃晃挂着。 */
+const REVEAL_SECONDS = 15;
+
+/**
+ * 注册码掩码：只留 `rc_` + 6 位，够认出「是哪一张」，其余全部盖住。
+ *
+ * 完整的码是能直接注册一台手机的准入凭证，页面默认绝不明文铺开——
+ * 路过看一眼、截图发出去、投屏到会议室大屏，都等于把码送人。
+ * 要用就点「复制」（剪贴板里是完整的），要手输再点「显示」。
+ */
+const maskCode = (code: string): string =>
+    `${code.slice(0, 10)}${'•'.repeat(Math.max(8, code.length - 10))}`;
 
 /** 相对时间：注册码只有 5 分钟寿命，说「3 分钟前」比「12:04」有用 */
 const fmtTime = (ms?: number): string => {
@@ -54,6 +69,34 @@ export default function AndroidDevices() {
     const [showForm, setShowForm] = useState(false);
     const [note, setNote] = useState('');
     const [issued, setIssued] = useState<RegisterCode | null>(null);
+    // 哪些码当前被点开了。以 code 为 key：列表 30 秒刷新一次也不会丢。
+    const [revealed, setRevealed] = useState<Record<string, boolean>>({});
+    const revealTimers = useRef<Record<string, number>>({});
+
+    const toggleReveal = (code: string) => {
+        const timer = revealTimers.current[code];
+        if (timer) {
+            window.clearTimeout(timer);
+            delete revealTimers.current[code];
+        }
+        if (revealed[code]) {
+            setRevealed((p) => ({ ...p, [code]: false }));
+            return;
+        }
+        setRevealed((p) => ({ ...p, [code]: true }));
+        revealTimers.current[code] = window.setTimeout(() => {
+            delete revealTimers.current[code];
+            setRevealed((p) => ({ ...p, [code]: false }));
+        }, REVEAL_SECONDS * 1000);
+    };
+
+    useEffect(
+        () => () => {
+            Object.values(revealTimers.current).forEach((t) => window.clearTimeout(t));
+            revealTimers.current = {};
+        },
+        [],
+    );
 
     const { data: devResp, isLoading: devLoading } = useQuery({
         queryKey: ['client-devices'],
@@ -165,23 +208,32 @@ export default function AndroidDevices() {
                 <div className="rounded-md border border-brand/40 bg-brand-soft px-5 py-5">
                     <div className="flex items-start justify-between gap-4">
                         <div className="min-w-0">
-                            <p className="text-xs font-semibold text-brand">注册码（只显示这一次）</p>
-                            <p className="mt-2 select-all break-all font-mono text-[19px] font-bold tracking-tight text-fg">
-                                {issued.code}
+                            <p className="text-xs font-semibold text-brand">注册码已生成 · 默认打码</p>
+                            <p className="mt-2 break-all font-mono text-[19px] font-bold tracking-tight text-fg">
+                                {revealed[issued.code] ? issued.code : maskCode(issued.code)}
                             </p>
                             <p className="mt-2 text-[11px] text-fg-2">
                                 {remainMinutes(issued.expiresAt)} 分钟内有效、一次性。
-                                在 App 的「注册码」输入框里粘贴或手输；也可以粘到手机输入法剪贴板。
+                                直接「复制」粘到 App 的注册码输入框；需要手输再点「显示」，
+                                {REVEAL_SECONDS} 秒后自动重新打码。
                             </p>
                         </div>
                         <div className="flex shrink-0 flex-col gap-2">
                             <Button
                                 size="sm"
-                                onClick={() => copy(issued.code)}
+                                onClick={() => copy(issued.code, '已复制完整注册码')}
                                 className="bg-brand text-brand-fg hover:bg-brand"
                             >
                                 <Copy className="size-3.5"/>
                                 复制
+                            </Button>
+                            <Button size="sm" variant="outline" onClick={() => toggleReveal(issued.code)}>
+                                {revealed[issued.code] ? (
+                                    <EyeOff className="size-3.5"/>
+                                ) : (
+                                    <Eye className="size-3.5"/>
+                                )}
+                                {revealed[issued.code] ? '隐藏' : '显示'}
                             </Button>
                             <Button size="sm" variant="outline" onClick={() => setIssued(null)}>
                                 <X className="size-3.5"/>
@@ -261,14 +313,34 @@ export default function AndroidDevices() {
                                 )}
                             >
                                 <div className="min-w-[240px] flex-1">
-                                    <span className="select-all font-mono text-[13px] font-semibold text-fg">
-                                        {c.code}
+                                    <span className="font-mono text-[13px] font-semibold text-fg">
+                                        {revealed[c.code] ? c.code : maskCode(c.code)}
                                     </span>
                                     <div className="mt-1 text-[11px] text-fg-3">
                                         {c.note || '无备注'} · {fmtTime(c.createdAt)} 生成 · 还剩{' '}
                                         {remainMinutes(c.expiresAt)} 分钟
                                     </div>
                                 </div>
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => copy(c.code, '已复制完整注册码')}
+                                >
+                                    <Copy className="size-3.5"/>
+                                    复制
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => toggleReveal(c.code)}
+                                >
+                                    {revealed[c.code] ? (
+                                        <EyeOff className="size-3.5"/>
+                                    ) : (
+                                        <Eye className="size-3.5"/>
+                                    )}
+                                    {revealed[c.code] ? '隐藏' : '显示'}
+                                </Button>
                                 <Button
                                     size="sm"
                                     variant="outline"

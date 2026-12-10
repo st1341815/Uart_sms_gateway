@@ -107,7 +107,13 @@ def bump(new):
             j = s.index("\n---\n", i) + len("\n---\n\n")
             s = s[:j] + block + s[j:]
         else:
-            s = s.replace("---\n", "---\n\n" + block, 1)
+            # 没有「未发布」段时，插到**第一节版本号之前**。
+            # （原来用 replace("---\n") 会撞上正文里第一处分隔线，
+            #   把新节插到文件中间——1.11.2 就被插到了 1.4.2 前面。）
+            m = re.search(r"^## \[", s, flags=re.M)
+            if not m:
+                raise SystemExit("✗ CHANGELOG.md 里找不到任何 `## [x.y.z]` 小节")
+            s = s[:m.start()] + block + s[m.start():]
         io.open(_p(CL_FILE), "w", encoding="utf-8").write(s)
 
     print(f"✓ 已把版本号改为 {new}（前端 / 后端 / CHANGELOG 占位）")

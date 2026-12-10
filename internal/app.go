@@ -375,6 +375,29 @@ func setupApi(app *orz.App, handlers *Handlers, appConfig *config.AppConfig, log
 		e.Server.IdleTimeout = 60 * time.Second
 	}
 
+	// 前端缓存策略：index.html 绝不长缓存，assets/* 才长缓存。
+	//
+	// index.html 里引用的是带内容 hash 的 assets，本身没有版本号。浏览器一旦把它
+	// 按启发式规则缓存住，刷新后跑的仍是旧前端 —— v1.11.1 上线后就是这样：
+	// 页面照样显示「注册码 · 最近 50 条」，服务端明明已经是新接口。
+	// 所以凡是被静态中间件接走的非 assets 路径（含 SPA 路由回退的 index.html）
+	// 一律 no-store；/assets/index-<hash>.js 变了名字，放心 immutable 一年。
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			p := c.Request().URL.Path
+			switch {
+			case strings.HasPrefix(p, "/assets/"):
+				c.Response().Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			case strings.HasPrefix(p, "/api"), strings.HasPrefix(p, "/client/"),
+				strings.HasPrefix(p, "/openapi/"), strings.HasPrefix(p, "/health"):
+				// 接口响应不设缓存头，交给各自 handler
+			default:
+				c.Response().Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			}
+			return next(c)
+		}
+	})
+
 	e.Use(echomiddleware.StaticWithConfig(echomiddleware.StaticConfig{
 		Skipper: func(c echo.Context) bool {
 			// 不处理接口
