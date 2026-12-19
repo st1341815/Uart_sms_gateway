@@ -167,7 +167,10 @@ func setup(app *orz.App, configPath string) error {
 	openAPIHandler := handler.NewOpenAPIHandler(logger, apiKeyService, openAPIService, templateService)
 	openAPIAdminHandler := handler.NewOpenAPIAdminHandler(logger, apiKeyService, templateService, openAPIService)
 	propertyHandler := handler.NewPropertyHandler(logger, propertyService, notifier)
-	textMessageHandler := handler.NewTextMessageHandler(logger, textMessageService, textMessageRepo)
+	// 会话已读位点：客户端接口与管理端（网页）接口共用同一份服务与同一张表。
+	// 必须建在 TextMessageHandler 之前——管理端的「标记已读」直接走它。
+	conversationCursorService := service.NewConversationCursorService(logger, db)
+	textMessageHandler := handler.NewTextMessageHandler(logger, textMessageService, textMessageRepo, conversationCursorService)
 	serialHandler := handler.NewSerialHandler(logger, deviceManager) // 改为传入 deviceManager
 	scheduledTaskHandler := handler.NewScheduledTaskHandler(logger, schedulerService)
 
@@ -208,7 +211,6 @@ func setup(app *orz.App, configPath string) error {
 	// 客户端发短信：复用同一套串口发送、模板渲染与手机号限流，
 	// 只是审计与每分钟限流的维度换成「哪台客户端」。
 	clientMessageService := service.NewClientMessageService(logger, db, deviceManager, templateService, textMessageService)
-	conversationCursorService := service.NewConversationCursorService(logger, db)
 
 	// 客户端实时通道（SSE）。挂在 TextMessageService 的输出侧：
 	// 所有短信写入都经过它，一个 hook 点覆盖收信、发信、补发三条路径。
@@ -485,6 +487,12 @@ func setupApi(app *orz.App, handlers *Handlers, appConfig *config.AppConfig, log
 	api.GET("/messages/conversations", handlers.TextMessage.GetConversations)
 	api.GET("/messages/conversations/:peer/messages", handlers.TextMessage.GetConversationMessages)
 	api.DELETE("/messages/conversations/:peer", handlers.TextMessage.DeleteConversation)
+	// 已读位点：网页端「打开会话即已读」/「全部已读」写的就是这两个口。
+	// POST 而非 GET——它有副作用（推进位点），不该被当成可缓存的读操作。
+	// 段数不同（read-all 是 /conversations/read-all，单会话是 /conversations/:peer/read），
+	// Echo 的路由树不会把 read-all 当成 :peer。
+	api.POST("/messages/conversations/read-all", handlers.TextMessage.MarkAllRead)
+	api.POST("/messages/conversations/:peer/read", handlers.TextMessage.MarkConversationRead)
 	api.DELETE("/messages/:id", handlers.TextMessage.Delete)
 	api.DELETE("/messages", handlers.TextMessage.Clear)
 

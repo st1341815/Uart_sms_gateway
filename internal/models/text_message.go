@@ -38,6 +38,15 @@ type TextMessage struct {
 	RetryUntil int64         `gorm:"index" json:"retryUntil"`               // 补发截止时间
 	CreatedAt  int64         `json:"createdAt" gorm:"autoCreateTime:milli"` // 创建时间
 	UpdatedAt int64         `json:"updatedAt" gorm:"autoUpdateTime:milli"`  // 更新时间
+
+	// Unread 这条消息当前是否未读（**只读字段，不落库**）。
+	//
+	// 未读不是打在消息上的持久化标记：它由会话已读位点
+	// （conversation_read_cursors 的 last_read_at / last_read_id）与消息的
+	// (created_at, id) 比较得出，见 ConversationCursorService 的注释。
+	// 所以这里用 gorm:"-" 排除出表结构，只在查询路径（GetConversationMessages）
+	// 按位点算好填进来，供界面区分「未读 / 已读」。
+	Unread bool `gorm:"-" json:"unread"`
 }
 
 // TableName 指定表名

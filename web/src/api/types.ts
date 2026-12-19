@@ -11,6 +11,14 @@ export interface TextMessage {
     timestamp: number;
     createdAt: number;
     updatedAt: number;
+    /**
+     * 这条消息是否未读（只有 incoming 才可能为 true）。
+     *
+     * 不是消息上的持久化标记：后端按「会话已读位点」与 (createdAt, id) 比较算出来，
+     * 只在会话消息接口（GET /api/messages/conversations/:peer/messages）里填充。
+     * 未读位点一推进（标记已读），下次拉取就会变成 false。
+     */
+    unread?: boolean;
 }
 
 // 查询结果

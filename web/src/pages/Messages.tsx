@@ -1,8 +1,16 @@
 import {useEffect, useRef, useState} from 'react';
-import {ChevronDown, ChevronLeft, Loader2, MoreVertical, Plus, RefreshCw, Search, Send, Trash2, UserRound} from 'lucide-react';
+import {CheckCheck, ChevronDown, ChevronLeft, Loader2, MoreVertical, Plus, RefreshCw, Search, Send, Trash2, UserRound} from 'lucide-react';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {toast} from 'sonner';
-import {clearMessages, deleteConversation, deleteMessage, getConversationMessages, getConversations} from '../api/messages';
+import {
+    clearMessages,
+    deleteConversation,
+    deleteMessage,
+    getConversationMessages,
+    getConversations,
+    markAllRead,
+    markConversationRead,
+} from '../api/messages';
 import {getAllDevicesStatus, sendSMS} from '../api/serial';
 import type {AllDevicesStatusResponse, Conversation, DeviceStatusSummary, TextMessage} from '@/api/types';
 import {Button} from '@/components/ui/button';
@@ -196,6 +204,54 @@ export default function Messages() {
         onError: () => toast.error('删除消息失败'),
     });
 
+    // ── 标记已读 ──
+    //
+    // 未读数的唯一真相是后端的「会话已读位点」（conversation_read_cursors）。
+    // 网页端此前**没有任何**推进位点的路径（只有安卓客户端接口有），所以无论
+    // 看多少遍短信、点多少次「标记已读」，顶栏的未读数都不会变 —— 这就是
+    // 「未读提示始终消不掉」的根因。下面两个 mutation 补上这条路径。
+    const markReadMutation = useMutation({
+        mutationFn: (target: {peer: string; deviceId: string}) =>
+            markConversationRead(target.peer, target.deviceId),
+        onSuccess: () => {
+            // 只刷会话列表：顶栏读数带（Layout）与左侧会话列表共用 ['conversations']
+            // 缓存，一次 invalidate 两边同时更新。
+            // 消息列表不刷 —— 让它按自己的 5s 轮询更新，刚打开会话时「未读」标签
+            // 还能多留一会儿，用户看得清哪几条是刚读的。
+            queryClient.invalidateQueries({queryKey: ['conversations']});
+        },
+    });
+
+    const markAllMutation = useMutation({
+        mutationFn: () => markAllRead(),
+        onSuccess: (result) => {
+            toast.success(result.updated > 0 ? `已全部标为已读（${result.updated} 个会话）` : '没有需要标记的会话');
+            refreshAll();
+        },
+        onError: (error: unknown) => toast.error(error instanceof Error ? error.message : '标记已读失败'),
+    });
+
+    // 打开会话即视为已读（延迟 1.2s 再发请求）。
+    // 为什么延迟：未读消息上的「未读」标签与列表里的红点要让人先看见一眼，
+    // 0ms 立刻标掉会让人以为未读标识根本没生效。
+    // 依赖取 unreadCount 的数值：5s 轮询拿回同一个值不会重跑；来了新短信（数值变大）
+    // 才会再标一次；切走会话时 cleanup 清掉定时器，不会误标别的会话。
+    const autoMarkPeer = activeConversation?.peer ?? '';
+    const autoMarkDeviceId = activeConversation?.deviceId ?? '';
+    const autoMarkUnread = activeConversation?.unreadCount ?? 0;
+    const lastMarkedRef = useRef('');
+    const {mutate: mutateMarkRead} = markReadMutation;
+    useEffect(() => {
+        if (!autoMarkPeer || autoMarkUnread <= 0) return;
+        const signature = `${selectedConvKey}#${autoMarkUnread}`;
+        if (lastMarkedRef.current === signature) return;
+        const timer = window.setTimeout(() => {
+            lastMarkedRef.current = signature;
+            mutateMarkRead({peer: autoMarkPeer, deviceId: autoMarkDeviceId});
+        }, 1200);
+        return () => window.clearTimeout(timer);
+    }, [selectedConvKey, autoMarkPeer, autoMarkDeviceId, autoMarkUnread, mutateMarkRead]);
+
     useEffect(() => {
         messagesEndRef.current?.scrollIntoView({behavior: 'smooth'});
     }, [selectedPeer, currentMessages]);
@@ -205,6 +261,8 @@ export default function Messages() {
         conv.peer.toLowerCase().includes(keyword) ||
         conv.lastMessage.content.toLowerCase().includes(keyword),
     );
+    // 未读总数：按全部会话算（不是筛选后的），与「全部已读」接口的实际作用范围一致
+    const totalUnread = conversations.reduce((sum, conv) => sum + (conv.unreadCount || 0), 0);
 
     // 按设备分组：conversations 后端已按最后消息时间倒序，
     // 这里保持组内原有顺序，只把同一张卡的会话聚到一起。
@@ -420,15 +478,28 @@ export default function Messages() {
                             <span className="text-[11px] text-fg-3">
                                 {groupedConversations.length > 0 && `${groupedConversations.length} 个号码 · ${filteredConversations.length} 个会话`}
                             </span>
-                            {groupedConversations.length > 1 && (
-                                <button
-                                    type="button"
-                                    onClick={toggleAllGroups}
-                                    className="rounded px-1.5 py-0.5 text-[11px] font-medium text-brand transition-colors hover:bg-brand-soft"
-                                >
-                                    {allCollapsed ? '全部展开' : '全部折叠'}
-                                </button>
-                            )}
+                            <span className="flex items-center gap-1.5">
+                                {totalUnread > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => markAllMutation.mutate()}
+                                        disabled={markAllMutation.isPending}
+                                        title={`把全部会话标为已读（当前 ${totalUnread} 条未读）`}
+                                        className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-brand transition-colors hover:bg-brand-soft disabled:opacity-50"
+                                    >
+                                        全部已读{totalUnread > 0 ? ` · ${totalUnread}` : ''}
+                                    </button>
+                                )}
+                                {groupedConversations.length > 1 && (
+                                    <button
+                                        type="button"
+                                        onClick={toggleAllGroups}
+                                        className="rounded px-1.5 py-0.5 text-[11px] font-medium text-brand transition-colors hover:bg-brand-soft"
+                                    >
+                                        {allCollapsed ? '全部展开' : '全部折叠'}
+                                    </button>
+                                )}
+                            </span>
                         </div>
                     </div>
 
@@ -475,6 +546,9 @@ export default function Messages() {
                                         </button>
                                         {!collapsedGroups.has(groupKeyOf(group.deviceId)) && group.items.map((conv) => {
                                             const active = selectedConvKey === convKey(conv.deviceId, conv.peer);
+                                            // 未读标识三件套：头像角上的红点 + 号码旁的条数徽标 +
+                                            // 号码/预览加粗。只改一处（比如只加个点）在长列表里扫不出来。
+                                            const unread = conv.unreadCount > 0;
                                             return (
                                                 <button
                                                     key={convKey(conv.deviceId, conv.peer)}
@@ -486,21 +560,45 @@ export default function Messages() {
                                                     )}
                                                 >
                                                     <span className={cn(
-                                                        'flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-bold',
+                                                        'relative flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-bold',
                                                         getAvatarTone(conv.peer),
                                                     )}>
                                                         {conv.peer.slice(-2)}
+                                                        {unread && (
+                                                            <span
+                                                                className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full border-2 border-surface bg-err"
+                                                                aria-hidden
+                                                            />
+                                                        )}
                                                     </span>
                                                     <span className="min-w-0 flex-1">
                                                         <span className="flex items-baseline justify-between gap-2">
-                                                            <span className={cn('truncate text-sm font-semibold', active ? 'text-fg' : 'text-fg-2')}>
+                                                            <span className={cn(
+                                                                'truncate text-sm',
+                                                                unread
+                                                                    ? 'font-bold text-fg'
+                                                                    : cn('font-semibold', active ? 'text-fg' : 'text-fg-2'),
+                                                            )}>
                                                                 {conv.peer}
                                                             </span>
-                                                            <span className="shrink-0 text-[10px] text-fg-3">
-                                                                {formatTime(conv.lastMessage.createdAt)}
+                                                            <span className="flex shrink-0 items-center gap-1.5">
+                                                                {unread && (
+                                                                    <span
+                                                                        className="num inline-flex min-w-[18px] items-center justify-center rounded-full bg-err px-1.5 py-[1px] text-[10px] font-bold leading-tight text-err-fg"
+                                                                        title={`${conv.unreadCount} 条未读`}
+                                                                    >
+                                                                        {conv.unreadCount > 99 ? '99+' : conv.unreadCount}
+                                                                    </span>
+                                                                )}
+                                                                <span className="text-[10px] text-fg-3">
+                                                                    {formatTime(conv.lastMessage.createdAt)}
+                                                                </span>
                                                             </span>
                                                         </span>
-                                                        <span className="mt-0.5 line-clamp-1 text-xs text-fg-3">
+                                                        <span className={cn(
+                                                            'mt-0.5 line-clamp-1 text-xs',
+                                                            unread ? 'font-medium text-fg-2' : 'text-fg-3',
+                                                        )}>
                                                             {conv.lastMessage.type === 'outgoing' && '我: '}
                                                             {conv.lastMessage.content}
                                                         </span>
@@ -568,6 +666,18 @@ export default function Messages() {
                                         </Button>
                                     </DropdownMenuTrigger>
                                     <DropdownMenuContent align="end">
+                                        {(activeConversation?.unreadCount ?? 0) > 0 && (
+                                            <DropdownMenuItem
+                                                onClick={() => activeConversation && markReadMutation.mutate({
+                                                    peer: activeConversation.peer,
+                                                    deviceId: activeConversation.deviceId,
+                                                })}
+                                                className="cursor-pointer"
+                                            >
+                                                <CheckCheck className="mr-2 size-4"/>
+                                                标记此会话已读
+                                            </DropdownMenuItem>
+                                        )}
                                         <DropdownMenuItem
                                             onClick={handleDeleteConversation}
                                             className="cursor-pointer text-err focus:bg-err/10 focus:text-err"
@@ -588,6 +698,8 @@ export default function Messages() {
                             <div className="mx-auto w-full max-w-[980px] space-y-4">
                                 {currentMessages.map((msg) => {
                                     const outgoing = msg.type === 'outgoing';
+                                    // 未读标识：只有收到的消息可能是未读（后端按会话位点算的 unread）
+                                    const unread = !outgoing && msg.unread === true;
                                     return (
                                         <div
                                             key={msg.id}
@@ -598,7 +710,10 @@ export default function Messages() {
                                                     'relative rounded-md px-4 py-2.5 text-sm leading-relaxed',
                                                     outgoing
                                                         ? 'rounded-tr-sm border border-line-soft bg-surface-3 text-fg'
-                                                        : 'rounded-tl-sm border border-line bg-surface text-fg-2',
+                                                        : unread
+                                                            // 未读：品牌色描边 + 正文用主前景色（已读是 fg-2，视觉上退一档）
+                                                            ? 'rounded-tl-sm border border-brand/50 bg-surface text-fg shadow-[0_0_0_3px_var(--brand-soft)]'
+                                                            : 'rounded-tl-sm border border-line bg-surface text-fg-2',
                                                 )}>
                                                     <p className="whitespace-pre-wrap break-words">{msg.content}</p>
                                                     <button
@@ -618,6 +733,14 @@ export default function Messages() {
                                                     'mt-1 flex items-center gap-2 px-1',
                                                     outgoing && 'flex-row-reverse',
                                                 )}>
+                                                    {unread && (
+                                                        <span
+                                                            className="inline-flex items-center rounded-full bg-err/10 px-1.5 py-[1px] text-[10px] font-bold text-err"
+                                                            title="这条消息尚未读过"
+                                                        >
+                                                            未读
+                                                        </span>
+                                                    )}
                                                     <span className="text-[10px] text-fg-3">{formatTime(msg.createdAt)}</span>
                                                     {msg.deviceId && (
                                                         <span

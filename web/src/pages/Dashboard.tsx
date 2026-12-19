@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, Send, Smartphone, WifiOff } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { getStats, getConversations } from '@/api/messages';
+import { getStats, getConversations, markAllRead } from '@/api/messages';
 import { getAllDevicesStatus, sendSMS } from '@/api/serial';
 import type { AllDevicesStatusResponse, Conversation, DeviceStatusSummary, Stats } from '@/api/types';
 import { PageHeader } from '@/components/PageHeader';
@@ -239,6 +239,19 @@ export default function Dashboard() {
 
     const canSend = effectiveDevice?.connected && composeTo.trim() && composeText.trim().length > 0;
 
+    // 「标记已读」以前是个只跳转的假链接（<Link to="/messages">），点了没任何效果；
+    // 未读来自后端会话已读位点，必须真的调标记已读接口位点才会前移。
+    const markAllMutation = useMutation({
+        mutationFn: () => markAllRead(),
+        onSuccess: (result) => {
+            toast.success(result.updated > 0 ? `已全部标为已读（${result.updated} 个会话）` : '没有需要标记的会话');
+            void queryClient.invalidateQueries({ queryKey: ['conversations'] });
+        },
+        onError: (error: unknown) => {
+            toast.error(error instanceof Error ? error.message : '标记已读失败');
+        },
+    });
+
     const handleSend = () => {
         if (!canSend) return;
         sendMutation.mutate({
@@ -400,9 +413,15 @@ export default function Dashboard() {
                                     {unreadList.reduce((sum, item) => sum + item.unreadCount, 0)}
                                 </span>
                                 <div className="flex-1"/>
-                                <Link to="/messages" className="text-[11px] text-fg-2 transition-colors hover:text-brand">
-                                    标记已读
-                                </Link>
+                                <button
+                                    type="button"
+                                    onClick={() => markAllMutation.mutate()}
+                                    disabled={markAllMutation.isPending}
+                                    title="把全部会话标为已读，顶栏未读数随之清零"
+                                    className="text-[11px] text-fg-2 transition-colors hover:text-brand disabled:opacity-50"
+                                >
+                                    {markAllMutation.isPending ? '标记中…' : '标记已读'}
+                                </button>
                             </div>
 
                             {(unreadList.length > 0 ? unreadList : recentList).map((conversation) => {

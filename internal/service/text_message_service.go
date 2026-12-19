@@ -382,7 +382,64 @@ func (s *TextMessageService) GetConversationMessages(ctx context.Context, peer s
 		return nil, fmt.Errorf("获取会话消息失败: %w", err)
 	}
 
+	// 逐条按已读位点打 Unread 标记（就地修改，不落库）。
+	// 放在查询之后而不是 SQL 里：会话消息条数有限（一个会话通常几十到几百条），
+	// 一次位点查询 + 内存比较，比再往这条 SQL 里塞一个 LEFT JOIN 更好读。
+	s.markUnread(ctx, peer, deviceID, messages)
+
 	return messages, nil
+}
+
+// markUnread 按会话已读位点给消息打 Unread 标记（就地修改 messages）。
+//
+// 口径与 conversationAggregateSQL 的 unread_count 必须一致：
+//   - 只有 incoming 才算未读（自己发出去的不需要「读」）；
+//   - 位点比较用 (created_at, id) 复合键——补发重试与串口批量回执会在同一
+//     毫秒落多条，只比时间会把后半批误判成已读；
+//   - 位点按 (device_id, peer) 存，deviceID 为空（=「所有卡与对方的会话」）
+//     时必须逐消息用它自己的 device_id 去取位点，共用一条会把另一张卡的
+//     消息判错。
+//
+// 位点查询失败只降级成「全部按已读显示」，不让整个会话打不开。
+func (s *TextMessageService) markUnread(ctx context.Context, peer, deviceID string, messages []models.TextMessage) {
+	if len(messages) == 0 {
+		return
+	}
+
+	type cursorRow struct {
+		DeviceID   string `gorm:"column:device_id"`
+		LastReadAt int64  `gorm:"column:last_read_at"`
+		LastReadID string `gorm:"column:last_read_id"`
+	}
+
+	q := s.repo.GetDB(ctx).Table("conversation_read_cursors").
+		Select("device_id, last_read_at, last_read_id").
+		Where("peer = ?", peer)
+	if deviceID != "" {
+		q = q.Where("device_id = ?", deviceID)
+	}
+
+	var rows []cursorRow
+	if err := q.Scan(&rows).Error; err != nil {
+		s.logger.Warn("读取会话已读位点失败，未读标记按已读处理",
+			zap.Error(err), zap.String("peer", peer), zap.String("device_id", deviceID))
+		return
+	}
+
+	cursors := make(map[string]cursorRow, len(rows))
+	for _, r := range rows {
+		cursors[r.DeviceID] = r
+	}
+
+	for i := range messages {
+		msg := &messages[i]
+		if msg.Type != models.MessageTypeIncoming {
+			continue
+		}
+		c := cursors[msg.DeviceID]
+		msg.Unread = msg.CreatedAt > c.LastReadAt ||
+			(msg.CreatedAt == c.LastReadAt && msg.ID > c.LastReadID)
+	}
 }
 
 // DeleteConversation 删除整个会话（与某个联系人的所有消息）
