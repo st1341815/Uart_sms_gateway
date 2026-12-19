@@ -1,15 +1,5 @@
 package service
 
-import (
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"errors"
-	"fmt"
-)
-
 // SecretBox 对称加密小工具：AES-256-GCM，密钥由 JWT Secret 派生。
 //
 // 为什么单独抽一个：S3 的 SecretKey、WebDAV 的密码要落库保存，
@@ -19,57 +9,33 @@ import (
 // 派生方式与 APIKey 的 SecretEnc 保持一致（SHA-256(固定前缀 + JWT Secret)），
 // 好处是同一套密钥生命周期：JWT Secret 变了，AK/SK 与远端存储凭据一起失效，
 // 不会出现「一半能解开、一半不能」的怪异状态。
+//
+// 从 v1.13.0 起支持「当前 + 历史」密钥（见 CredCipher / Keyring）：
+// 换过 JWT Secret 后，旧密文仍能在启动迁移里用历史密钥解开、再用当前密钥重写。
 type SecretBox struct {
-	aead cipher.AEAD
+	cipher *CredCipher
 }
 
-// NewSecretBox 用 JWT Secret 派生密钥
-func NewSecretBox(jwtSecret string) (*SecretBox, error) {
-	if jwtSecret == "" {
-		return nil, errors.New("加密密钥不能为空")
-	}
-	sum := sha256.Sum256([]byte("sms-backup-secret-encryption:" + jwtSecret))
-	block, err := aes.NewCipher(sum[:])
+// NewSecretBox 用 JWT Secret（以及可选的历史 secret）派生密钥。
+func NewSecretBox(jwtSecret string, history ...string) (*SecretBox, error) {
+	c, err := NewCredCipher(backupSecretPrefix, jwtSecret, history...)
 	if err != nil {
-		return nil, fmt.Errorf("初始化加密器失败: %w", err)
+		return nil, err
 	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("初始化 GCM 失败: %w", err)
-	}
-	return &SecretBox{aead: aead}, nil
+	return &SecretBox{cipher: c}, nil
 }
 
 // Encrypt 加密，返回 base64（nonce 前置）
 func (b *SecretBox) Encrypt(plain string) (string, error) {
-	if plain == "" {
-		return "", nil
-	}
-	nonce := make([]byte, b.aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-	out := b.aead.Seal(nonce, nonce, []byte(plain), nil)
-	return base64.StdEncoding.EncodeToString(out), nil
+	return b.cipher.Encrypt(plain)
 }
 
-// Decrypt 解密
+// Decrypt 解密（当前密钥优先，其次历史密钥）
 func (b *SecretBox) Decrypt(enc string) (string, error) {
-	if enc == "" {
-		return "", nil
-	}
-	raw, err := base64.StdEncoding.DecodeString(enc)
-	if err != nil {
-		return "", err
-	}
-	ns := b.aead.NonceSize()
-	if len(raw) < ns {
-		return "", errors.New("密文长度非法")
-	}
-	plain, err := b.aead.Open(nil, raw[:ns], raw[ns:], nil)
-	if err != nil {
-		// 换过 JWT Secret（例如从别的机器恢复数据库但没带 .jwt_secret）时会走到这里
-		return "", errors.New("凭据解密失败：JWT Secret 可能已更换，请重新填写密钥")
-	}
-	return string(plain), nil
+	return b.cipher.Decrypt(enc)
+}
+
+// DecryptWithCurrent 只用当前密钥解密（迁移时判断「是否已经是当前密钥的密文」）
+func (b *SecretBox) DecryptWithCurrent(enc string) (string, error) {
+	return b.cipher.DecryptWithCurrent(enc)
 }

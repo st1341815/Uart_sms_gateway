@@ -100,6 +100,15 @@ func setup(app *orz.App, configPath string) error {
 		return err
 	}
 
+	// 3.2 加载密钥环：把「当前 + 历史」JWT Secret 记到 data/.keyring。
+	//     历史密钥只用于解旧密文（见 CredMigration），加密永远用当前密钥。
+	keyring, err := service.LoadKeyring(logger, appConfig.JWT.Secret)
+	if err != nil {
+		logger.Error("初始化密钥环失败", zap.Error(err))
+		return err
+	}
+	historySecrets := keyring.History()
+
 	// 4. 初始化 Repository
 	textMessageRepo := repo.NewTextMessageRepo(db)
 
@@ -157,7 +166,7 @@ func setup(app *orz.App, configPath string) error {
 	credentialHandler := handler.NewCredentialHandler(logger, accountService, passwordResetService)
 
 	// 11. 开放接口（AK/SK 签名）
-	apiKeyService, err := service.NewAPIKeyService(logger, db, appConfig.JWT.Secret)
+	apiKeyService, err := service.NewAPIKeyService(logger, db, appConfig.JWT.Secret, historySecrets...)
 	if err != nil {
 		logger.Error("初始化开放接口鉴权失败", zap.Error(err))
 		return err
@@ -193,12 +202,19 @@ func setup(app *orz.App, configPath string) error {
 	// 定时备份 + 远端存储（S3 / WebDAV）。
 	// 凭据用 JWT Secret 派生的 AES 密钥加密后存 properties 表——
 	// 那张表会进备份包，明文等于把对象存储钥匙一起备份出去。
-	secretBox, err := service.NewSecretBox(appConfig.JWT.Secret)
+	secretBox, err := service.NewSecretBox(appConfig.JWT.Secret, historySecrets...)
 	if err != nil {
 		logger.Error("初始化备份凭据加密器失败", zap.Error(err))
 		return err
 	}
 	backupScheduleService := service.NewBackupScheduleService(logger, backupService, propertyService, secretBox)
+
+	// 凭据密文自愈：JWT Secret 换过时，把旧密钥加密的密文（api_keys.secret_enc、
+	// backup_schedule 的 secretEnc/passwordEnc）用当前密钥重新加密写回；
+	// 全部成功则把旧密钥从 keyring 剪掉。失败只告警，不阻断启动。
+	if err := service.NewCredMigration(logger, db, propertyService, apiKeyService, secretBox, keyring).Run(ctx); err != nil {
+		logger.Warn("凭据密文自愈迁移异常（不阻断启动）", zap.Error(err))
+	}
 	backupScheduleHandler := handler.NewBackupScheduleHandler(logger, backupScheduleService, accountService)
 
 	// 安卓客户端接入：注册码（一次性闸门）→ 设备（ECDSA 公钥）→ 签名验签。

@@ -21,6 +21,38 @@
 
 ---
 
+## [1.13.0] — 2026-12-19
+
+### 永久修复：换 JWT Secret 不再让 AK/SK 与备份凭据永久失效（密钥环 + 启动自愈）
+
+**背景**：JWT Secret 同时是 `api_keys.secret_enc`（AK/SK 的 SK）与
+`properties.backup_schedule` 里 S3 `secretEnc` / WebDAV `passwordEnc` 的
+AES-256-GCM 派生源（`SHA256(前缀 + JWT Secret)`）。一旦换 JWT Secret
+（最典型：手改 config.yaml 后重启），库里这些密文全部解不开且**不可恢复**——
+只能逐个重填：API Key 要 Reset Secret（调用方同步换 SK），S3/WebDAV 要重输密钥。
+2026-12-10 换密钥后 12-19 备份上传失败、验证码发送的 AK/SK 认证失败，都是这个原因。
+
+- `feat` **密钥环 `data/.keyring`**（0600，与 `.jwt_secret` 同卷；环境变量
+  `SMS_KEYRING_FILE` 可覆盖路径）：每次启动把**当前** JWT Secret 写到首位、
+  历史值往后排（去重）。文件损坏时告警并以当前 Secret 重建，不阻断启动。
+- `feat` **凭据加解密器 `CredCipher`**（`internal/service/cred_cipher.go`）：
+  密文格式完全兼容旧版（12 字节 nonce || ciphertext，整体 base64），
+  解密按「当前 → 历史」依次尝试，**加密永远只用当前密钥**；
+  `APIKeyService` / `SecretBox` 改走它，历史密文无需改格式、无需数据迁移。
+- `feat` **启动自愈 `CredMigration`**（`internal/service/cred_migration.go`）：
+  发现有历史密钥时扫描 `api_keys.secret_enc` 与 `backup_schedule` 的
+  `secretEnc/passwordEnc`：当前密钥能解就跳过；只有历史密钥能解的 → 在内存里解开、
+  用当前密钥重加密后 UPDATE 写回（明文不落盘、不打印日志）。
+  全部成功 → keyring 剪枝到只剩当前密钥；任何一条解不开 → 保留历史密钥待下次重试，
+  并在启动日志里点名是哪个 Key / 哪个备份目标需重填（不阻断启动）。
+- `docs` 换 JWT Secret 的正确姿势：照常改 config.yaml 重启即可，旧密钥会在下次启动
+  被读出并自愈（前提是 `data/.keyring` 与 `data/.jwt_secret` 都在数据卷里）。
+  从备份恢复缺了这两个文件时密文仍解不开，只能重填。
+- `test` 新增 `keyring_test.go`（keyring 合并/剪枝、CredCipher 历史密钥解密、
+  SecretBox 兼容、CredMigration 重加密+剪枝/失败保留）。
+
+---
+
 ## [1.12.0] — 2026-12-19
 
 ### 修复：顶栏「未读」永远消不掉 + 短信中心补上未读标识

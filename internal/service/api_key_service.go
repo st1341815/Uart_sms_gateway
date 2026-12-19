@@ -2,13 +2,10 @@ package service
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net"
@@ -35,30 +32,22 @@ const (
 type APIKeyService struct {
 	logger *zap.Logger
 	db     *gorm.DB
-	aead   cipher.AEAD
+	cipher *CredCipher
 	// nonce 缓存，防重放
 	nonces *NonceCache
 }
 
-// NewAPIKeyService 创建服务。secretEncKey 用于加密 SecretKey（由 JWT Secret 派生）。
-func NewAPIKeyService(logger *zap.Logger, db *gorm.DB, secretEncKey string) (*APIKeyService, error) {
-	if secretEncKey == "" {
-		return nil, fmt.Errorf("加密密钥不能为空")
-	}
-	// 用 SHA-256 派生 32 字节 AES 密钥
-	sum := sha256.Sum256([]byte("sms-api-secret-encryption:" + secretEncKey))
-	block, err := aes.NewCipher(sum[:])
+// NewAPIKeyService 创建服务。secretEncKey 用于加密 SecretKey（由 JWT Secret 派生）；
+// history 是历史 JWT Secret（keyring 提供），只用于解旧密文，加密永远用 secretEncKey。
+func NewAPIKeyService(logger *zap.Logger, db *gorm.DB, secretEncKey string, history ...string) (*APIKeyService, error) {
+	c, err := NewCredCipher(apiKeySecretPrefix, secretEncKey, history...)
 	if err != nil {
-		return nil, fmt.Errorf("初始化加密器失败: %w", err)
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("初始化 GCM 失败: %w", err)
+		return nil, err
 	}
 	return &APIKeyService{
 		logger: logger,
 		db:     db,
-		aead:   aead,
+		cipher: c,
 		nonces: NewNonceCache(nonceTTL),
 	}, nil
 }
@@ -66,28 +55,16 @@ func NewAPIKeyService(logger *zap.Logger, db *gorm.DB, secretEncKey string) (*AP
 // ---- 密钥加解密 ----
 
 func (s *APIKeyService) encryptSecret(plain string) (string, error) {
-	nonce := make([]byte, s.aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-	out := s.aead.Seal(nonce, nonce, []byte(plain), nil)
-	return base64.StdEncoding.EncodeToString(out), nil
+	return s.cipher.Encrypt(plain)
 }
 
 func (s *APIKeyService) decryptSecret(enc string) (string, error) {
-	raw, err := base64.StdEncoding.DecodeString(enc)
-	if err != nil {
-		return "", err
-	}
-	ns := s.aead.NonceSize()
-	if len(raw) < ns {
-		return "", fmt.Errorf("密文长度非法")
-	}
-	plain, err := s.aead.Open(nil, raw[:ns], raw[ns:], nil)
-	if err != nil {
-		return "", err
-	}
-	return string(plain), nil
+	return s.cipher.Decrypt(enc)
+}
+
+// decryptSecretWithCurrent 只用当前密钥解密（迁移时判断「是否已经是当前密钥的密文」）
+func (s *APIKeyService) decryptSecretWithCurrent(enc string) (string, error) {
+	return s.cipher.DecryptWithCurrent(enc)
 }
 
 // ---- Key 管理 ----
