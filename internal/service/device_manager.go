@@ -45,6 +45,19 @@ type DeviceManager struct {
 	// nameMu 只保护 nameOverrides，避免与 dm.mu 嵌套（GetAllStatus 持 dm.mu 时也要读名字）
 	nameMu sync.RWMutex
 
+	// dynPorts 运行时串口覆盖层：设备 ID -> 实际使用的 by-path。
+	//
+	// 来源是 autodetect 的认领结果（模组热插拔后 ttyACM/by-path 会变，
+	// config.yaml 里那份 Port 已经是历史值）。config.yaml 在容器里只读，
+	// 所以认领结果只能落 properties(device_auto_ports) + 内存。
+	// 优先级：dynPorts > config.yaml 的 Port。
+	dynPorts map[string]string
+	// dynMu 只保护 dynPorts
+	dynMu sync.RWMutex
+
+	// autodetect 串口自动发现服务（可为 nil = 未启用）
+	autodetect *AutoDetectService
+
 	// phoneOverrides 运行时本机号码覆盖层：设备 ID -> 用户手工填写的号码
 	//
 	// 为什么需要它：Lua 侧用 mobile.number(0) 取号，底层是 AT+CNUM（读 SIM 卡
@@ -101,6 +114,7 @@ func NewDeviceManager(
 		limiters:        newSendRateLimiters(),
 		nameOverrides:   make(map[string]string),
 		phoneOverrides:  make(map[string]string),
+		dynPorts:        make(map[string]string),
 		textMsgService:  textMsgService,
 		notifier:        notifier,
 		propertyService: propertyService,
@@ -157,6 +171,11 @@ func (dm *DeviceManager) Initialize() error {
 		dm.deviceConfig["auto"] = dc
 	}
 
+	// 先加载「上次自动认领到的串口」：它优先于 config.yaml 的 Port，
+	// 必须在创建 SerialService 之前加载，否则重启后设备会先连到
+	// 配置里那个已经失效的口（要等一轮自动发现才纠正过来）。
+	dm.loadDynPortsLocked()
+
 	// 为每个启用的设备创建 SerialService
 	for _, dc := range dm.config.Devices {
 		if !dc.Enabled {
@@ -166,7 +185,7 @@ func (dm *DeviceManager) Initialize() error {
 
 		// 创建设备级别的配置（转换为旧格式供 SerialService 使用）
 		deviceSerialConfig := config.SerialConfig{
-			Port: dc.Port,
+			Port: dm.resolvePort(dc.ID, dc.Port),
 		}
 
 		ss := NewSerialServiceWithDeviceID(
@@ -211,6 +230,156 @@ func (dm *DeviceManager) Initialize() error {
 	dm.loadPhoneOverridesLocked()
 
 	return nil
+}
+
+// loadDynPortsLocked 从 properties 表加载「上次自动认领到的串口」。
+// 调用方必须已持有 dm.mu 写锁（Initialize 里是这么用的），故这里只碰 dynMu。
+func (dm *DeviceManager) loadDynPortsLocked() {
+	if dm.propertyService == nil {
+		return
+	}
+
+	ports := make(map[string]string)
+	if err := dm.propertyService.GetValue(context.Background(), PropertyIDDeviceAutoPorts, &ports); err != nil {
+		dm.logger.Warn("加载自动认领串口失败，回退到配置端口", zap.Error(err))
+		return
+	}
+
+	// 只认「配置里确实存在」的 ID，避免脏数据把设备指到不存在的口
+	for id, port := range ports {
+		if _, ok := dm.deviceConfig[id]; !ok {
+			continue
+		}
+		dm.dynMu.Lock()
+		dm.dynPorts[id] = port
+		dm.dynMu.Unlock()
+	}
+	if len(ports) > 0 {
+		dm.logger.Info("已加载自动认领串口", zap.Int("count", len(ports)))
+	}
+}
+
+// resolvePort 设备实际应该使用的串口：运行时认领值 > config.yaml 的 Port。
+func (dm *DeviceManager) resolvePort(id, configPort string) string {
+	dm.dynMu.RLock()
+	dyn, ok := dm.dynPorts[id]
+	dm.dynMu.RUnlock()
+	if ok && dyn != "" {
+		return dyn
+	}
+	return configPort
+}
+
+// SetAutoDetectService 注入自动发现服务（初始化时调用，之后只读）
+func (dm *DeviceManager) SetAutoDetectService(ad *AutoDetectService) {
+	dm.autodetect = ad
+}
+
+// AutoDetect 返回自动发现服务（未启用时为 nil）
+func (dm *DeviceManager) AutoDetect() *AutoDetectService {
+	return dm.autodetect
+}
+
+// claimedPorts 当前每台设备实际占用的串口（供自动发现判断「哪些口是空闲的」）
+func (dm *DeviceManager) claimedPorts() map[string]string {
+	dm.mu.RLock()
+	defer dm.mu.RUnlock()
+	out := make(map[string]string, len(dm.order))
+	for _, id := range dm.order {
+		dc, ok := dm.deviceConfig[id]
+		if !ok {
+			continue
+		}
+		port := dm.resolvePort(id, dc.Port)
+		if port == "" {
+			continue
+		}
+		out[id] = port
+	}
+	return out
+}
+
+// HasUsablePort 该设备当前是否已经指向一个存在的串口
+func (dm *DeviceManager) HasUsablePort(id string) bool {
+	dm.mu.RLock()
+	dc, ok := dm.deviceConfig[id]
+	dm.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	return fileExists(dm.resolvePort(id, dc.Port))
+}
+
+// ApplyAutoClaim 应用一次自动认领结果：把设备指向新的串口并热重启它的连接。
+//
+// 只改内存与 properties，不碰 config.yaml（容器里是只读挂载）。
+// 连接层由 SerialService.Start() 的 backoff 循环自然接管：
+// 它每次重试都会重新读当前端口，所以这里改完配置，
+// 下一次重试（最长 60 秒）就会连到新口上。为了不等这 60 秒，
+// 同时对「当前没连着」的设备触发一次立即重连。
+func (dm *DeviceManager) ApplyAutoClaim(c AutoClaim) {
+	if c.DeviceID == "" || c.Port == "" {
+		return
+	}
+
+	dm.mu.RLock()
+	dc, exists := dm.deviceConfig[c.DeviceID]
+	dm.mu.RUnlock()
+	if !exists {
+		return
+	}
+
+	dm.dynMu.RLock()
+	old := dm.dynPorts[c.DeviceID]
+	dm.dynMu.RUnlock()
+
+	// 设备声明的口还在、认领到的就是它 → 只是确认了身份，不需要改任何东西
+	if dc.Port == c.Port && fileExists(c.Port) {
+		return
+	}
+
+	if old == c.Port {
+		return
+	}
+
+	dm.dynMu.Lock()
+	dm.dynPorts[c.DeviceID] = c.Port
+	dm.dynMu.Unlock()
+
+	dm.mu.RLock()
+	ss, hasSvc := dm.devices[c.DeviceID]
+	dm.mu.RUnlock()
+	if !hasSvc {
+		return
+	}
+
+	// 已经连着旧口、且旧口还在 → 别打断它（配置写错的情况交给自检提示）
+	if _, connected := ss.getConnectionInfo(); connected && old != "" && fileExists(old) {
+		dm.logger.Warn("自动认领到新串口，但设备仍在旧口上通信，保持现有连接",
+			zap.String("id", c.DeviceID),
+			zap.String("old_port", old),
+			zap.String("new_port", c.Port))
+		return
+	}
+
+	ss.SetPort(c.Port)
+
+	dm.logger.Info("设备串口已自动切换",
+		zap.String("id", c.DeviceID),
+		zap.String("name", dm.displayName(c.DeviceID, dc.Name)),
+		zap.String("old_port", old),
+		zap.String("new_port", c.Port),
+		zap.String("reason", c.Reason))
+
+	// 把新口写回 deviceConfig 的投影，让 GetAllStatus / 自检看到的是当前真实端口
+	dm.mu.Lock()
+	if dc2, ok := dm.deviceConfig[c.DeviceID]; ok {
+		dc2.Port = c.Port
+		dm.deviceConfig[c.DeviceID] = dc2
+	}
+	dm.mu.Unlock()
+
+	ss.KickReconnect()
 }
 
 // loadNameOverridesLocked 从 properties 表加载设备自定义名称。

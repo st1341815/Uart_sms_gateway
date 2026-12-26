@@ -89,3 +89,25 @@ App:
 
     # 兼容旧配置（单设备模式，已废弃，仅保留解析兼容）
     # Port: "/dev/ttyACM0"
+
+    # ---- 串口自动发现（可选，默认关闭）----
+    #
+    # 解决的问题：模组一热插拔，ttyACM 编号必漂移，by-path 的 USB 端口号也会因为
+    # 「插的是哪个物理口」而变。过去只能人手改 config.yaml + 重建容器，期间全部卡哑。
+    #
+    # 开启后按四级匹配把设备自动接回**原来那张卡**（只碰空闲的 :1.6 口，
+    # 正在收发短信的卡不受影响）：
+    #   ① IMSI  → ② ICCID → ③ 模组 udev 序列号 → ④ 上次跑通的 by-path
+    #
+    # ⚠️ 想让它「换 USB 口也能认出是哪张卡」，要给设备补上 IMSI（或 ICCID）：
+    #      IMSI: "46001xxxxxxxxxx"
+    #      ICCID: "8986xxxxxxxxxxxxxxxxxx"
+    #    没写就从状态接口或日志里取（设备连上后 /api/serial/status 会返回）。
+    #    只写 by-path 也能用，但同一张卡换到别的物理口时会认不出。
+    AutoDetect:
+      Enabled: false
+      # Probe: true          # 是否允许打开串口读 IMSI/ICCID（不写 = 开启）
+      # ScanIntervalSeconds: 8   # 巡检间隔（不写：空闲 8s / 有待认领 3s）
+      #
+      # 单台设备也可以退出自动发现（写在 Devices 那一项里）：
+      #   AutoDetect: false

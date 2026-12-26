@@ -34,6 +34,7 @@ type Handlers struct {
 	ScheduledTask  *handler.ScheduledTaskHandler
 	SelfCheck      *handler.SelfCheckHandler
 	Probe          *handler.ProbeHandler
+	AutoDetect     *handler.AutoDetectHandler
 	Backup         *handler.BackupHandler
 	BackupSchedule *handler.BackupScheduleHandler
 	// Log 系统日志在线查看（只读，见 handler/log_handler.go 的注释）
@@ -137,6 +138,16 @@ func setup(app *orz.App, configPath string) error {
 		logger.Error("初始化设备管理器失败", zap.Error(err))
 		return err
 	}
+
+	// 6.1 串口自动发现：模组热插拔后 ttyACM/by-path 会变，过去的处理是
+	//     人手改 config.yaml + 重建容器，期间全部卡哑。开启后按 SIM 身份
+	//     （IMSI/ICCID）自动把设备接回原来的卡，只碰空闲串口。
+	autoDetectService := service.NewAutoDetectService(logger, deviceManager, appConfig.Serial.AutoDetect)
+	deviceManager.SetAutoDetectService(autoDetectService)
+	if appConfig.Serial.AutoDetect.Enabled {
+		autoDetectService.Restore()
+	}
+	autoDetectHandler := handler.NewAutoDetectHandler(logger, deviceManager)
 
 	// 7. 初始化定时任务服务
 	schedulerService := service.NewSchedulerService(
@@ -252,6 +263,7 @@ func setup(app *orz.App, configPath string) error {
 		ScheduledTask:  scheduledTaskHandler,
 		SelfCheck:      selfCheckHandler,
 		Probe:          probeHandler,
+		AutoDetect:     autoDetectHandler,
 		Backup:         backupHandler,
 		BackupSchedule: backupScheduleHandler,
 		Log:            logHandler,
@@ -271,6 +283,15 @@ func setup(app *orz.App, configPath string) error {
 	background := context.Background()
 	// 启动所有设备服务
 	go deviceManager.StartAll()
+
+	// 启动串口自动发现（关闭时不占用任何资源）
+	if appConfig.Serial.AutoDetect.Enabled {
+		adCtx, cancelAutoDetect := context.WithCancel(background)
+		_ = cancelAutoDetect // 生命周期跟随进程
+		go autoDetectService.Run(adCtx)
+		logger.Info("串口自动发现已启用",
+			zap.Bool("probe", appConfig.Serial.AutoDetect.Probe == nil || *appConfig.Serial.AutoDetect.Probe))
+	}
 
 	// 启动时跑一次设备自检：把「宿主机有卡、config.yaml 没配对」直接写进日志，
 	// 省掉事后人肉 docker exec 排查。
@@ -533,6 +554,10 @@ func setupApi(app *orz.App, handlers *Handlers, appConfig *config.AppConfig, log
 	// 模组探测：给未配置的模组打开串口发一次 get_status，定位 AT 口
 	// 失败结论走 200 + success=false，只有「拒绝探测/冷却/端口不存在」才用 4xx
 	api.POST("/serial/probe", handlers.Probe.Probe)
+
+	// 串口自动发现：状态 + 手动触发一次巡检
+	api.GET("/serial/autodetect", handlers.AutoDetect.Get)
+	api.POST("/serial/autodetect/scan", handlers.AutoDetect.Scan)
 
 	// ScheduledTask API (RESTful)
 	api.GET("/scheduled-tasks", handlers.ScheduledTask.List)

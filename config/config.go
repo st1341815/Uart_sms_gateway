@@ -57,6 +57,27 @@ type SerialConfig struct {
 	Devices []DeviceConfig `json:"Devices"` // 多设备列表
 	// 保留旧字段兼容性（可选）
 	Port string `json:"Port"` // 旧配置：单个串口路径，为空则自动检测
+	// AutoDetect 串口自动发现：模组热插拔后 ttyACM/by-path 变了也能自动接回设备。
+	// 零值 = 关闭，保证老部署升级后行为完全不变。
+	AutoDetect AutoDetectConfig `json:"AutoDetect"`
+}
+
+// AutoDetectConfig 串口自动发现配置。
+//
+// 为什么需要：AirM2M 这类模组一热插拔就换 ttyACM 号，by-path 的 USB 端口号也会
+// 因为「插的是哪个物理口」而变。过去只能人手改 config.yaml + 重建容器，
+// 期间全部卡哑。开启后按「SIM 身份（IMSI/ICCID）→ udev 序列号 → by-path」
+// 三级匹配自动把设备接回去，只碰空闲串口，不打扰在跑的卡。
+type AutoDetectConfig struct {
+	// Enabled 总开关
+	Enabled bool `json:"Enabled"`
+	// Probe 是否允许打开串口读 IMSI/ICCID。
+	//
+	// 关闭时退化为「只按 by-path 兜底」：不打开任何串口，但认不出换到其它
+	// 物理口的卡。不写 = 开启。
+	Probe *bool `json:"Probe"`
+	// ScanIntervalSeconds 巡检间隔（秒），不写用内置默认（空闲 8s / 有待认领 3s）
+	ScanIntervalSeconds int `json:"ScanIntervalSeconds"`
 }
 
 // DeviceConfig 单设备配置
@@ -66,6 +87,17 @@ type DeviceConfig struct {
 	Port        string `json:"Port"`         // 串口路径，如 "/dev/ttyACM2"
 	Description string `json:"Description"`  // 可选描述
 	Enabled     bool   `json:"Enabled"`      // 是否启用
+
+	// 以下三项用于「串口自动发现」，全部可选。
+	//
+	// 填了 IMSI/ICCID 之后，这台设备从此与 USB 口、ttyACM 编号解耦：
+	// 无论插到哪个口、编号变成多少，程序按 SIM 身份把设备接回去。
+	// 没填则退化为「记住上次跑通的 by-path」，同一物理口重插仍能自动恢复。
+	IMSI      string `json:"IMSI"`      // SIM 卡 IMSI（15 位，移动网络里的身份证）
+	ICCID     string `json:"ICCID"`     // SIM 卡 ICCID（20 位，印在卡面上的串号）
+	USBSerial string `json:"USBSerial"` // 模组 udev 序列号（AirM2M 出厂全是 000000000001，填了也认不出）
+	// AutoDetect 该设备是否参与自动发现；不写 = 跟随全局开关
+	AutoDetect *bool `json:"AutoDetect"`
 }
 
 // OIDCConfig OIDC认证配置

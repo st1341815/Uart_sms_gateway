@@ -21,6 +21,47 @@
 
 ---
 
+## [1.14.0] — 2026-12-26
+
+### 新增：串口自动发现 —— 模组热插拔 / 换 USB 口后自动接回原卡
+
+**背景**：AirM2M 模组一热插拔，`ttyACM` 编号必漂移，`by-path` 的 USB 端口号也会因为
+「插的是哪个物理口」而变。过去这件事只能人手做：宿主机 `ls -l /dev/serial/by-path/`
+看新编号 → 改 `config.yaml` 的 `Port` → 重建容器，期间全部卡哑。
+2026-12-26 联通卡换口后「宿主机上不存在」的自检告警、以及重插即愈的间歇掉卡，
+都走这条人工链路。
+
+- `feat` **`Serial.AutoDetect` 配置块**（默认 `false`，老部署升级后行为完全不变）：
+  `Enabled` 总开关、`Probe`（是否允许打开串口读 IMSI/ICCID，不写=开启）、
+  `ScanIntervalSeconds`（巡检间隔，不写时空闲 8s / 有待认领 3s）。
+- `feat` **`DeviceConfig` 新增 `IMSI` / `ICCID` / `USBSerial` / `AutoDetect`**（全可选）。
+  填了 IMSI 或 ICCID 之后，这台设备与 USB 口、`ttyACM` 编号彻底解耦 ——
+  插到哪个口都按 SIM 身份认回去。单台设备可写 `AutoDetect: false` 退出。
+- `feat` **四级认领**（`internal/service/autodetect_service.go`）：
+  ① IMSI → ② ICCID → ③ 模组 udev 序列号 → ④ 上次跑通的 by-path。
+  前三项需要探测（打开**空闲**的 `:1.6` 口发一帧 `get_status`，同 `autoDetectPort`
+  的协议）；`Probe: false` 时退化为只做 ④。**已在被某个设备占用的口一律跳过**，
+  不会打扰在跑的收信。
+- `feat` **认领结果落库 `properties.device_auto_ports`**（`map[deviceID]byPath`），
+  容器里 `config.yaml` 是只读挂载，所以覆盖层放 DB + 内存：
+  优先级 `dynPorts > config.yaml 的 Port`。
+- `feat` **认领后立刻重连**：`SerialService` 新增 `SetPort` / `currentPort` /
+  `KickReconnect`。`Start()` 的 backoff 睡眠从 `time.Sleep` 改成
+  `select { <-wakeReconnect / <-time.After }`，认领到新口时不必干等最长 60 秒。
+- `feat` **两个接口**：`GET /api/serial/autodetect`（状态：看到的模组、待认领设备、
+  空闲 AT 口、上次认领）、`POST /api/serial/autodetect/scan`（手动触发一轮巡检）。
+- `fix` `ApplyAutoClaim` 三层短路，修掉「每轮扫描都重新切一次口」：
+  声明端口就在且与认领结果一致 → 直接返回（只是确认身份）；
+  已经应用过同一个动态口 → 直接返回（幂等）；
+  设备还在旧口上连着且旧口仍在 → 只告警不改连接（配置写错交给自检提示）。
+- `fix` `loadDynPortsLocked` 提前到「创建 SerialService」之前调用。
+  原先在 `Initialize` 末尾加载，重启后设备会先用 `config.yaml` 里那个已经失效的口
+  连一次，要等一轮自动发现才纠正。
+- `test` `autodetect_service_test.go`：按 USB 端口聚合模组、IMSI 认领、by-path 兜底、
+  `Probe: false` 绝不打开串口、跳过已占用口、`ApplyAutoClaim` 覆盖端口。
+
+---
+
 ## [1.13.0] — 2026-12-19
 
 ### 永久修复：换 JWT Secret 不再让 AK/SK 与备份凭据永久失效（密钥环 + 启动自愈）

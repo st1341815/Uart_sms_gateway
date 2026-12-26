@@ -53,6 +53,14 @@ type SerialService struct {
 	portName  string // 当前使用的串口名称
 	connected bool   // 连接状态
 
+	// cfgMu 保护 s.config.Port 的运行时替换（自动发现认领后会改口）。
+	// 不能复用 writeMu：那个锁会被写串口的长操作长时间持有。
+	cfgMu sync.RWMutex
+	// wakeReconnect 用于「立刻重新连接」：
+	// Start() 平时在 backoff 睡眠里等下一次重试，最长 60 秒才醒来。
+	// 自动认领到新串口时没必要干等，直接踢一下让它马上重连。
+	wakeReconnect chan struct{}
+
 	// writeMu 保护串口写操作：定时状态查询、发信、飞行模式/重启命令都会写同一个串口，
 	// 不加锁会让两条命令的字节在 UART 上交错，设备收到半截帧（静默失败）。
 	writeMu sync.Mutex
@@ -127,6 +135,7 @@ func NewSerialServiceWithDeviceID(
 		notifier:        notifier,
 		propertyService: propertyService,
 		deviceCache:     cache.New[string, *StatusData](CacheTTL),
+		wakeReconnect:   make(chan struct{}, 1),
 	}
 	service.initMessageHandlers()
 	// -1 = 未知：首个状态帧只用于建立基线，不推送通知
@@ -200,8 +209,39 @@ func (s *SerialService) Start() {
 				zap.Duration("retry_after", retryAfter))
 			s.deviceCache.Delete(CacheKeyDeviceStatus)
 
-			time.Sleep(retryAfter)
+			// 可被 KickReconnect 提前唤醒：自动认领到新串口时不必干等 backoff
+			select {
+			case <-s.wakeReconnect:
+				b.Reset()
+			case <-time.After(retryAfter):
+			}
 		}
+	}
+}
+
+// SetPort 运行时替换该设备使用的串口（自动发现认领后调用）。
+//
+// 只改内存里的配置投影，不写 config.yaml —— 容器里它是只读挂载。
+// 下一次重连（runOnce）会读到新值。
+func (s *SerialService) SetPort(port string) {
+	s.cfgMu.Lock()
+	s.config.Port = port
+	s.cfgMu.Unlock()
+}
+
+// currentPort 读取当前应使用的串口（可能被自动发现改过）
+func (s *SerialService) currentPort() string {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.config.Port
+}
+
+// KickReconnect 踢一下让 Start() 立刻结束 backoff 睡眠、马上重连。
+// 非阻塞：缓冲 1，重复踢只会多一次「立刻重试」，不会堆积。
+func (s *SerialService) KickReconnect() {
+	select {
+	case s.wakeReconnect <- struct{}{}:
+	default:
 	}
 }
 
@@ -242,9 +282,9 @@ func (s *SerialService) runOnce(resetBackoff func()) error {
 
 	// 确定使用的串口
 	var selectedPort string
-	if s.config.Port != "" {
+	if configuredPort := s.currentPort(); configuredPort != "" {
 		// 使用配置的串口
-		selectedPort = s.config.Port
+		selectedPort = configuredPort
 		s.logger.Info("使用配置的串口", zap.String("port", selectedPort))
 	} else {
 		// 自动检测
