@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"github.com/dushixiang/uart_sms_forwarder/config"
 	"github.com/dushixiang/uart_sms_forwarder/internal/models"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 // DeviceManager 多设备管理器
@@ -241,6 +243,12 @@ func (dm *DeviceManager) loadDynPortsLocked() {
 
 	ports := make(map[string]string)
 	if err := dm.propertyService.GetValue(context.Background(), PropertyIDDeviceAutoPorts, &ports); err != nil {
+		// 首次运行（或从未认领过）时 properties 里没有这条记录 —— 这是正常情况，
+		// 不是错误。之前按 Warn 打出来，用户第一次升级启动就看到一条「失败」，
+		// 会误以为功能坏了。
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return
+		}
 		dm.logger.Warn("加载自动认领串口失败，回退到配置端口", zap.Error(err))
 		return
 	}
